@@ -70,6 +70,39 @@ def install_registration(app):
     exec(compile(ast.Module(body=selected, type_ignores=[]), 'app.py:selected', 'exec'), namespace)
 
 
+def apply_bronze_ddl(engine, overrides=None):
+    """Execute the actual DBA script only in this runner's owned local database."""
+    profile_path = os.getenv('INGESTION_TEST_PG_PROFILE')
+    if not profile_path:
+        raise AssertionError('The DBA script requires the owned PostgreSQL test runner')
+    profile = json.loads(Path(profile_path).read_text())
+    assert (profile['owned_cluster'] is True and engine.dialect.name == 'postgresql'
+            and engine.url.host == '127.0.0.1' and engine.url.port == profile['port']
+            and engine.url.database == profile['database'] and profile['database'].startswith('bg113_test_'))
+    settings = {'environment': 'local', 'target_database': profile['database'],
+                'confirm_write': 'I_CONFIRM_NON_PRODUCTION'}
+    settings.update(overrides or {})
+    sql = (Path(__file__).resolve().parents[1] / 'sql/bg113/001_create_bronze_staging.sql').read_text(encoding='utf-8')
+    pooled = engine.raw_connection()
+    driver = pooled.driver_connection
+    original_autocommit = driver.autocommit
+    try:
+        driver.autocommit = True
+        with driver.cursor() as cursor:
+            cursor.execute('SELECT current_database(), host(inet_server_addr()), inet_server_port()')
+            assert cursor.fetchone() == (profile['database'], '127.0.0.1', profile['port'])
+            for name, value in settings.items():
+                cursor.execute('SELECT set_config(%s,%s,false)', ('bg113.'+name, value or ''))
+            cursor.execute(sql)
+    finally:
+        with driver.cursor() as cursor:
+            cursor.execute('ROLLBACK')
+            for name in settings:
+                cursor.execute('SELECT set_config(%s,%s,false)', ('bg113.'+name, ''))
+        driver.autocommit = original_autocommit
+        pooled.close()
+
+
 class IngestionTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix='bg113-fixture-')
@@ -107,9 +140,9 @@ class IngestionTests(unittest.TestCase):
         self.addCleanup(self.dispose)
         self.batches, self.businesses, self.quarantine = tables(self.engine.dialect.name)
         if self.engine.dialect.name == 'postgresql':
-            with self.engine.begin() as connection:
-                connection.exec_driver_sql('CREATE SCHEMA IF NOT EXISTS bronze_staging')
-        self.batches.metadata.create_all(self.engine)  # Synthetic fixture ONLY.
+            apply_bronze_ddl(self.engine)  # Actual SQL, owned synthetic DB ONLY.
+        else:
+            self.batches.metadata.create_all(self.engine)  # Synthetic SQLite fixture ONLY.
         self.users = sa.Table('users', sa.MetaData(), sa.Column('id', sa.Integer, primary_key=True))
         self.users.create(self.engine)
         with self.engine.begin() as connection:
@@ -441,6 +474,15 @@ class IngestionTests(unittest.TestCase):
         response = self.client.post('/api/schedulers/trigger/celery.backend_cleanup', json={}, headers=self.headers)
         self.assertEqual(response.status_code, 404)
         self.dispatch.assert_not_called()
+
+    def test_scheduler_empty_allowlist_requires_explicit_configuration(self):
+        path = '/api/schedulers/trigger/refresh-stats-every-5-mins'
+        self.app.config['SCHEDULER_OPERATOR_IDS'] = ''
+        self.assertEqual(self.client.post(path, json={}, headers=self.headers).status_code, 403)
+        self.dispatch.assert_not_called()
+        self.app.config['SCHEDULER_OPERATOR_IDS'] = ' 2 '
+        self.assertEqual(self.client.post(path, json={}, headers=self.headers).status_code, 403)
+        self.assertEqual(self.client.post(path, json={}, headers=self.other).status_code, 202)
 
     def test_scheduler_trigger_both_paths_and_monitor_result(self):
         for path in ['/api/schedulers/trigger/refresh-stats-every-5-mins',

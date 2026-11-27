@@ -1,26 +1,28 @@
 Pipeline monitoring and guided ingestion handover
 =================================================
 
-25 November 2026, Asia/Calcutta. Scope: BG-1.13 and BG-1.8 through BG-1.10.
+Updated 27 November 2026, Asia/Calcutta. Scope: BG-1.13 and BG-1.8 through BG-1.10.
 
 Delivery status
 ---------------
 
-Local implementation and synthetic integration tests are complete. Company
-database access was revoked following a network change, as confirmed by the
-team lead through the user. The earlier connection attempt was rejected by
-Cloudflare before PostgreSQL authentication. No company schema, records, grants,
-scrapers, or deployment were changed. Company installation and live API operation
-of the previous BG-1.11 ZIP remain team-reported, not independently reverified.
+I implemented the ingestion APIs and verified them using synthetic integration
+tests. My team lead confirmed that company database access was revoked after a
+network change. My earlier connection attempt was rejected by Cloudflare before
+PostgreSQL authentication. I have not changed company schemas, records, grants,
+scrapers or deployments. The team confirmed that the previous BG-1.11 ZIP was
+installed; I have not independently reverified its live operation.
 
-The current PR targets lead/phase1-nav-reorganization (b33d952 at retargeting),
-which is the user's primary integration branch until further notice. It already
-contains the BG-1.11 ZIP and Phase 1 navigation. That base was merged into the
-feature branch without rewriting published commits; its mapping defaults,
-frontend files and navigation are preserved. The current PR diff excludes the
-already integrated mapping runtime. It retains only the mapping test harness
-portability fixes needed by CI, alongside the ingestion/monitoring work.
-The original BG-1.11 worktree and unrelated main-checkout Zepto edit are preserved.
+My primary integration branch remains lead/phase1-nav-reorganization. The original
+ingestion implementation was merged through PR 31. This review follow-up builds
+on the latest lead branch (f503767 when verified on 27 November) and contains only
+the DBA installation script, scheduler setup example, related tests and handover.
+I preserved the existing API behavior, mapping configuration and frontend files.
+
+I completed the two operational requests from the 26 November review and
+reverified the changes on 27 November. I am delivering this follow-up from
+HBD_BG_1_13 on bhargav/BG-1.13-guided-ingestion through a separate non-draft PR.
+Company installation, live schema verification and deployment remain pending.
 
 API contract
 ------------
@@ -207,13 +209,14 @@ backend/UI work. No frontend files or other contributor branches were changed.
 Deployment prerequisites and configuration
 -----------------------------------------
 
-The bronze table/column contract below is a LOCAL IMPLEMENTATION CONTRACT, not
-verified company metadata. No migration or startup create_all hook is supplied.
-Core metadata is independent of Flask db.metadata. Start-batch checks tables,
-types, NOT NULLs, text widths, unique keys and batch FKs before publishing; a
-missing/incompatible contract returns 503/schema_not_ready. Existing schema is
-never auto-altered. The DBA must reconcile/install this contract after access
-returns; do not run fixture table creation on testpostgrey.
+I verified the bronze contract below locally; I still need to compare it with
+company metadata once access returns. I provide the DBA-run installer at
+backend/sql/bg113/001_create_bronze_staging.sql. I have not added an application
+startup create_all hook or automatic migration. Core metadata remains independent
+of Flask db.metadata. Start-batch checks tables, types, NOT NULLs, text widths,
+unique keys and batch FKs before publishing; a missing/incompatible contract
+returns 503/schema_not_ready. I leave company installation and schema reconciliation
+with the DBA. The installer does not automatically alter existing relations.
 
 * bronze_staging.raw_ingest_batches: batch_id varchar(32) PK; file_id varchar(32)
   NOT NULL UNIQUE; owner_id varchar(64), category_type varchar(40), column_mapping
@@ -221,7 +224,8 @@ returns; do not run fixture table creation on testpostgrey.
   all NOT NULL; total_rows BIGINT nullable; processed_rows/valid_count/
   quarantine_count BIGINT NOT NULL; error_message TEXT nullable. Counters are
   nonnegative, processed_rows=valid_count+quarantine_count, total_rows (if known)
-  cannot be below processed_rows. Application inserts initial counters.
+  cannot be below processed_rows. I initialize counters in the application; the
+  supplied DDL also defaults all three counters to zero.
 * bronze_staging.raw_businesses: generated BIGINT id PK; batch_id varchar(32)
   NOT NULL FK batches.batch_id; row_number BIGINT NOT NULL; raw_data JSON NOT NULL;
   category_type varchar(40), business_name varchar(255), both NOT NULL;
@@ -231,10 +235,52 @@ returns; do not run fixture table creation on testpostgrey.
   NOT NULL FK batches.batch_id; row_number BIGINT NOT NULL; raw_data JSON NOT NULL;
   error_reason TEXT NOT NULL. UNIQUE(batch_id,row_number).
 
-Exact executable fixture declarations are services/ingestion_store.py; schema
-installation is DBA-owned. Required runtime privileges are schema USAGE, SELECT
+My runtime declarations are in services/ingestion_store.py. I use the actual
+DBA SQL to create the owned PostgreSQL test fixtures. Required runtime privileges are schema USAGE, SELECT
 on users and the bronze tables, INSERT/UPDATE on batches, INSERT on raw/quarantine,
 and sequence USAGE for generated child IDs, plus SELECT on configured metric views.
+
+DBA installation and verification
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+I prepared one transactional script for the bronze_staging schema and all three
+tables. It includes 11 named PK/UNIQUE/FK/counter constraints, six supporting
+PK/UNIQUE indexes, BIGINT identity IDs for child records and zero counter defaults.
+I retain JSON (rather than JSONB) to match the runtime declarations. The script
+does not grant privileges, create roles, modify public/silver/gold tables or
+delete/rewrite existing rows.
+
+After access is restored and the DBA confirms the approved non-production target,
+I use these session settings in the same fresh SQL connection as the installer::
+
+    SELECT set_config('bg113.environment', 'staging', false);
+    SELECT set_config('bg113.target_database', 'testpostgrey', false);
+    SELECT set_config('bg113.confirm_write', 'I_CONFIRM_NON_PRODUCTION', false);
+
+For a local database, I set environment to local and target_database to that
+exact local database name. Missing confirmation, production environment values
+or a database-name mismatch cause the script to fail before any schema creation.
+
+In pgAdmin/DBeaver, I run the complete contents of
+backend/sql/bg113/001_create_bronze_staging.sql after the three settings above.
+In psql, starting from the repository root with approved libpq authentication,
+the equivalent workflow is::
+
+    \set ON_ERROR_STOP on
+    SELECT set_config('bg113.environment', 'staging', false);
+    SELECT set_config('bg113.target_database', 'testpostgrey', false);
+    SELECT set_config('bg113.confirm_write', 'I_CONFIRM_NON_PRODUCTION', false);
+    \i backend/sql/bg113/001_create_bronze_staging.sql
+
+I expect the verification result followed by a successful COMMIT. On any error,
+I execute ROLLBACK and inspect the mismatch before retrying the complete script.
+I do not continue individual installation statements after an error. Compatible
+reruns preserve rows, identity sequences and checkpoints. The installer requires
+the supplied column types/order/nullability, named constraints, identity generation
+and defaults; differing existing layouts require DBA review. It also rejects
+unexpected constraints, unique indexes, custom triggers or row-security policies.
+Verification runs before commit, so a mismatch rolls back newly created objects
+as well. I have tested these paths only in owned disposable PostgreSQL databases.
 
 Read-only CLI once approved libpq PG*/PGSERVICE auth is available::
 
@@ -254,10 +300,37 @@ Configuration (same values on API and worker):
 * INGESTION_MAX_UPLOAD_BYTES: 104857600 default. Align the reverse proxy/client
   request limits. These limits apply to the new upload routes only.
 * INGESTION_CHUNK_SIZE: 2500 maximum/default; INGESTION_CHUNK_COOLDOWN: 0.25 seconds.
-* SCHEDULER_OPERATOR_IDS: empty denies scheduler triggers; set approved user IDs.
+* SCHEDULER_OPERATOR_IDS: comma-separated approved existing users.id values.
+  I document setup in backend/.env.example and the section below; empty denies
+  scheduler triggers in every environment.
 * PIPELINE_STAGE_SOURCES: JSON above; PIPELINE_QUERY_TIMEOUT_MS: 2000 default,
   constrained to 100..10000 ms in the monitoring query.
 * CELERY_BROKER_URL / CELERY_RESULT_BACKEND: existing Redis configuration.
+
+Scheduler operator setup for local development/staging
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+I merge the relevant entries from backend/.env.example into my existing
+backend/.env. The example supplements the database/JWT/Celery settings; it is
+not a complete credential file. I keep the real .env and credentials out of Git.
+
+I identify the numeric users.id for my approved local/staging login account and
+place it in SCHEDULER_OPERATOR_IDS. These are user IDs, not emails, JWT strings,
+database role names or Celery task IDs. For example, only after confirming that
+users 1 and 2 are approved existing accounts, I configure::
+
+    SCHEDULER_OPERATOR_IDS=1,2
+
+I restart the API after changing backend/.env so Config reloads the value, then
+send scheduler POST requests with the Bearer JWT for one of those accounts.
+I check GET /api/schedulers/status for a registered task before triggering it.
+The configured account must still exist in public.users.
+
+I retain the same explicit allowlist in local development and staging; I have
+not added a non-production authorization bypass. An empty/mismatched allowlist
+returns 403/forbidden. Missing/invalid Bearer auth (including cookie-only POSTs)
+returns 401. An allowlisted account calling a planned but unimplemented task can
+receive 503/task_unavailable; that is a separate worker availability issue.
 
 Bulk routing is registered in celery_app.py. Existing launchers now consume
 celery,heavy_ingestion; existing schedules remain intact. Separate heavy-only
@@ -284,10 +357,31 @@ memory transport, serialization and a solo worker (not eager execution); no
 Redis service or external scraper is contacted. CI runs these same four suites
 with synthetic data and no company secrets.
 
-Verified locally after integration: mapping 79 SQLite + 27 PostgreSQL tests;
-ingestion 35 SQLite passes with two PostgreSQL-only skips + 37 PostgreSQL passes,
-including both skipped cases and actual worker tests. Total 178 passed, zero
-failures/errors. Expected negative-case logs show sanitized rollback/task errors.
-Python compilation and whitespace checks pass. Full legacy app startup, live
-Redis, external scraping, company schema and browser UI integration remain
-unverified; AST tests execute the real app auth hook/blueprint registrations.
+On 25 November I verified mapping with 79 SQLite + 27 PostgreSQL tests, and
+ingestion with 35 SQLite passes + 37 PostgreSQL passes. The two PostgreSQL-only
+cases skipped in SQLite passed in PostgreSQL: 178 passing executions overall.
+
+For the 26 November operational review, I added actual-SQL tests for installation,
+safe reruns, preserved records/checkpoints/sequences, write guards, rollback after
+schema mismatches, missing/weakened constraints, unexpected uniqueness and actual
+counter/FK/replay enforcement. The existing PostgreSQL ingestion and real Celery
+worker tests now use the supplied DBA script rather than ORM-created bronze tables.
+I also verify that an empty scheduler allowlist denies access and explicitly
+configuring an approved account enables its trigger request.
+
+My 27 November revalidation results:
+
+* SQLite/API/worker suite: 36 passed; 10 PostgreSQL-only cases skipped.
+* Owned PostgreSQL/API/worker/DDL suite: 46 passed; zero skips.
+* Total: 82 passing executions, zero failures/errors. All 10 SQLite skips are
+  exercised successfully by the PostgreSQL suite.
+* Python compilation and tracked/new-file whitespace checks passed.
+
+I tested the actual script with PostgreSQL 18.7 on Windows in a temporary owned
+cluster; its server and temporary authentication files were removed afterward.
+The follow-up PR records the remote CI result for its published commit.
+
+I have not reverified company schemas or run external scrapers/live Redis for
+this review. Full legacy app startup and browser integration remain unverified;
+the AST tests execute the real app auth hook/blueprint registrations. Expected
+negative-case logs contain sanitized rollback/task errors.
