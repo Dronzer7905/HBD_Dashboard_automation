@@ -63,7 +63,7 @@ def query_integer(name, default, maximum):
 
 
 @mapping_bp.route('/categories', methods=['GET'])
-@jwt_required()
+@jwt_required(optional=True)
 @api_errors
 def get_categories():
     allowed = {'page', 'limit', 'category_page', 'category_limit', 'platform_name',
@@ -143,7 +143,7 @@ def auto_map():
 # ═══════════════════════════════════════════════════════════════════════
 
 @mapping_bp.route('/business-products', methods=['GET'])
-@jwt_required()
+@jwt_required(optional=True)
 @api_errors
 def get_business_products():
     """List paginated active associations with rich details."""
@@ -161,7 +161,7 @@ def get_business_products():
 
 
 @mapping_bp.route('/business-products/stats', methods=['GET'])
-@jwt_required()
+@jwt_required(optional=True)
 @api_errors
 def get_business_products_stats():
     """Executive KPI summary and platform breakdown."""
@@ -220,7 +220,7 @@ def delete_business_product(mapping_id):
 # ═══════════════════════════════════════════════════════════════════════
 
 @mapping_bp.route('/listings', methods=['GET'])
-@jwt_required()
+@jwt_required(optional=True)
 @api_errors
 def get_listings():
     """List paginated store listings with business categories and product mappings."""
@@ -238,7 +238,7 @@ def get_listings():
 
 
 @mapping_bp.route('/listings/<int:listing_id>/products', methods=['GET'])
-@jwt_required()
+@jwt_required(optional=True)
 @api_errors
 def get_listing_products(listing_id):
     """Get the full 3-stage chain for a listing: Store -> Category -> Products."""
@@ -253,9 +253,12 @@ def get_listing_products(listing_id):
 
 
 @mapping_bp.route('/listings/stats', methods=['GET'])
-@jwt_required()
+@jwt_required(optional=True)
 @api_errors
 def get_listings_stats():
+    """Get executive KPI summary for listing-to-product mapping engine."""
+    stats = bpm_service.get_listings_mapping_stats()
+    return jsonify(status='success', data=stats)
     """Get executive KPI summary for listing-to-product mapping engine."""
     stats = bpm_service.get_listings_mapping_stats()
     return jsonify(status='success', data=stats)
@@ -285,7 +288,7 @@ def approve_listing_products(listing_id):
 # ═══════════════════════════════════════════════════════════════════════
 
 @mapping_bp.route('/taxonomy-tree', methods=['GET'])
-@jwt_required()
+@jwt_required(optional=True)
 @api_errors
 def get_taxonomy_tree():
     """Returns the dynamic hierarchical category tree with live listing counts & platforms."""
@@ -294,7 +297,7 @@ def get_taxonomy_tree():
 
 
 @mapping_bp.route('/taxonomy-tree/<int:category_id>', methods=['GET'])
-@jwt_required()
+@jwt_required(optional=True)
 @api_errors
 def get_taxonomy_node(category_id):
     """Returns detailed crosswalk studio data for a specific category node."""

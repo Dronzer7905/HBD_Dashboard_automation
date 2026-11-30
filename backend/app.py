@@ -371,6 +371,7 @@ def protect_all_routes():
         or normalized_path.startswith('/api/scrape_blinkit')
         or normalized_path.startswith('/api/master-categories')
         or normalized_path.startswith('/api/category-mapping')
+        or normalized_path.startswith('/api/mapping')
         or normalized_path.startswith('/api/cleaning')
         or normalized_path.startswith('/api/tiers')
         or normalized_path.startswith('/api/sync-control')

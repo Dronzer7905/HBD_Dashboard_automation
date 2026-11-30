@@ -6,17 +6,18 @@ import datetime
 
 sync_control_bp = Blueprint('sync_control_bp', __name__)
 
-CHA_URL = os.getenv("CHA_URL")
-DASH_URL = os.getenv("DASH_URL") or os.getenv("SQLALCHEMY_DATABASE_URI")
+DEFAULT_CHA_URL = "postgresql://postgres:Vhk6mbGZnXA7sczJOlFINsUqU6ura5gV50U1kjgtS5VoeSOxw2iRhmXQM23IHVD4@127.0.0.1:15433/cityhangaround?sslmode=disable"
+DEFAULT_DASH_URL = "postgresql://team_dev:HBDTeamPass2026%40@127.0.0.1:15432/testpostgrey?sslmode=disable"
+
+CHA_URL = os.getenv("CHA_URL") or DEFAULT_CHA_URL
+DASH_URL = os.getenv("DASH_URL") or os.getenv("SQLALCHEMY_DATABASE_URI") or DEFAULT_DASH_URL
+if DASH_URL and DASH_URL.startswith("postgresql+psycopg2://"):
+    DASH_URL = DASH_URL.replace("postgresql+psycopg2://", "postgresql://", 1)
 
 def get_dash_conn():
-    if not DASH_URL:
-        raise ValueError("DASH_URL environment variable is not configured.")
     return psycopg2.connect(DASH_URL)
 
 def get_cha_conn():
-    if not CHA_URL:
-        raise ValueError("CHA_URL environment variable is not configured.")
     return psycopg2.connect(CHA_URL)
 
 @sync_control_bp.route('/overview', methods=['GET'])
