@@ -1,8 +1,8 @@
 # Stage 1: Build the React Frontend
-FROM node:20-alpine AS frontend-builder
+FROM node:22-alpine AS frontend-builder
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
-RUN npm install
+RUN npm install --legacy-peer-deps --no-audit
 COPY frontend/ ./
 RUN npm run build
 
