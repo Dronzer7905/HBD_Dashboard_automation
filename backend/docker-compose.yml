@@ -30,9 +30,11 @@ services:
     depends_on:
       - redis
 
-  worker:
+  worker: &worker
     build: .
-    command: celery -A celery_app.celery worker --loglevel=info -Q celery,heavy_ingestion
+    command: celery -A celery_app.celery worker --loglevel=info -P gevent -c 2 -Q default,celery --hostname=hbd-default@%h
+    restart: unless-stopped
+    stop_grace_period: 10m
     env_file:
       - .env
     environment:
@@ -45,5 +47,18 @@ services:
       - uploads:/app/tmp/uploads
     depends_on:
       - redis
+
+  worker_news:
+    <<: *worker
+    command: celery -A celery_app.celery worker --loglevel=info -P gevent -c 2 -Q fast_news --hostname=hbd-fast_news@%h
+
+  worker_commerce:
+    <<: *worker
+    command: celery -A celery_app.celery worker --loglevel=info -P gevent -c 2 -Q quick_commerce --hostname=hbd-quick_commerce@%h
+
+  worker_heavy:
+    <<: *worker
+    command: celery -A celery_app.celery worker --loglevel=info -P gevent -c 1 -Q heavy_ingestion --hostname=hbd-heavy_ingestion@%h
+
 volumes:
   uploads:

@@ -427,6 +427,8 @@ class IngestionTests(unittest.TestCase):
         self.celery.tasks.pop(monitor.TASK_ALIASES['news'])
         response = self.client.get('/api/schedulers/status', headers=self.headers)
         self.assertEqual(response.json['health']['broker']['queue_depth']['heavy_ingestion'], 3)
+        self.assertEqual(set(response.json['health']['broker']['queue_depth']),
+                         {'fast_news', 'quick_commerce', 'heavy_ingestion', 'default', 'celery'})
         self.assertEqual(response.json['health']['workers']['online_workers'], 1)
         self.assertEqual(response.json['schedulers']['news']['status'], 'not_implemented')
         self.assertEqual(response.json['health']['beat']['status'], 'unknown')
