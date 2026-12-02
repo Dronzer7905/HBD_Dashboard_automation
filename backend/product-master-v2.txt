@@ -1,0 +1,36 @@
+PRODUCT MASTER V2 ROLLOUT
+
+The canonical Product Master is backed by PostgreSQL tables in
+backend/sql/product_master_v2.sql. The migration is explicit and is not run
+automatically at application startup. Verify the target database and back up
+important data before running:
+
+    python backend/migrations/product_master_v2.py
+
+The migration checks for the existing public.product_master and
+public.master_categories tables, installs the schema, and then backfills legacy
+rows in resumable batches. It retains source-row IDs and marketplace IDs,
+preserves each offer's price, availability, URL, image, and last-seen time, and
+uses normalized brand/name/variant evidence when it is reliable. Missing or
+conflicting identity evidence goes to review. Running the backfill again does
+not create duplicate offers or change existing master IDs.
+
+The API is served under /api/product-master:
+
+  GET  /variants                         Canonical products and filters
+  GET  /variants/<master_id>             Product details and all offers
+  GET  /categories                       HBD category IDs and full paths
+  GET  /marketplaces                     Marketplace filter options
+  GET  /reviews                          Pending product matches
+  POST /offers/accept                    Reconcile one marketplace offer
+  POST /reviews/<review_id>/accept       Accept new or link to selected master
+  POST /backfill                         Process one legacy source page
+
+The frontend at /masterdata/clean-product-master reads these canonical APIs.
+Legacy source-row access remains available at /api/product-master/fetch-data.
+
+The source feed currently does not expose a consistent structured variant
+schema. Barcode identity is accepted only for valid GTIN check digits;
+otherwise brand, normalized title, and explicit size, pack count, color, or
+model evidence are used. A shared product name alone is never enough to merge
+offers.

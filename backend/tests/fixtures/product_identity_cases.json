@@ -1,0 +1,6 @@
+[
+  {"case": "matching_explicit_variant", "incoming": {"platform": "Zepto", "source_id": "sku-2", "product_name": "Acme Shampoo 200 ml", "brand": "Acme", "variant": {"model": "daily", "size": "200 ml"}}, "candidate": {"platform": "Amazon", "source_id": "B0002", "product_name": "Acme Shampoo 200 ml", "brand": "Acme", "variant": {"model": "daily", "size": "200 ml"}}, "expected": "confident"},
+  {"case": "shared_name_only_requires_review", "incoming": {"platform": "Blinkit", "source_id": "p1", "product_name": "Acme Shampoo", "brand": "Acme"}, "candidate": {"platform": "Amazon", "source_id": "B0001", "product_name": "Acme Shampoo", "brand": "Acme"}, "expected": "review"},
+  {"case": "variant_conflict_does_not_merge", "incoming": {"platform": "Blinkit", "source_id": "p2", "product_name": "Acme Shampoo 500 ml", "brand": "Acme"}, "candidate": {"platform": "Amazon", "source_id": "B0003", "product_name": "Acme Shampoo 200 ml", "brand": "Acme"}, "expected": "review"},
+  {"case": "same_source_id_is_reused", "incoming": {"platform": "Amazon", "source_id": "B0004", "product_name": "Other title"}, "candidate": {"platform": "Amazon", "source_id": "B0004", "product_name": "Acme Shampoo"}, "expected": "confident"}
+]

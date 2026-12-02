@@ -1,96 +1,484 @@
-from flask import Blueprint, request, jsonify
-from sqlalchemy import text
-from extensions import db
-from flask_jwt_extended import jwt_required
+import json
+import logging
 
-# Initialize the Blueprint
+from flask import Blueprint, jsonify, request
+from flask_jwt_extended import jwt_required
+from sqlalchemy import text
+
+from extensions import db
+from services.product_master_service import (
+    accept_offer,
+    backfill_legacy_rows,
+)
+
 product_master_bp = Blueprint("product_master_bp", __name__)
+logger = logging.getLogger(__name__)
+
+
+def _iso(value):
+    return value.isoformat() if hasattr(value, "isoformat") else value
+
+
+def _float(value):
+    return float(value) if value is not None else None
+
+
+def _json_value(value, default):
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return default
+    return value if value is not None else default
+
+
+def _offer_payload(row):
+    if row is None:
+        return None
+    return {
+        "offer_id": int(row["offer_id"]),
+        "platform": row.get("platform_name") or row.get("platform") or "",
+        "source_id": row.get("source_id") or "",
+        "source_product_id": row.get("source_product_id") or "",
+        "title": row.get("title") or "",
+        "brand": row.get("offer_brand", row.get("brand")) or "",
+        "model": row.get("offer_model", row.get("model")) or "",
+        "size": row.get("offer_size", row.get("size")) or "",
+        "pack_count": row.get("offer_pack_count", row.get("pack_count")) or "",
+        "color": row.get("offer_color", row.get("color")) or "",
+        "barcode": row.get("offer_barcode", row.get("barcode")) or "",
+        "source_url": row.get("source_url") or "",
+        "image_url": row.get("image_url") or "",
+        "price": _float(row.get("price")),
+        "list_price": _float(row.get("list_price")),
+        "availability": row.get("availability") or "",
+        "last_seen_at": _iso(row.get("last_seen_at")),
+    }
+
+
+def _variant_row(row):
+    return {
+        "master_id": int(row["master_id"]),
+        "product_name": row.get("product_name") or "",
+        "brand": row.get("master_brand", row.get("brand")) or "",
+        "model": row.get("master_model", row.get("model")) or "",
+        "size": row.get("master_size", row.get("size")) or "",
+        "pack_count": row.get("master_pack_count", row.get("pack_count")) or "",
+        "color": row.get("master_color", row.get("color")) or "",
+        "barcode": row.get("master_barcode", row.get("barcode")) or "",
+        "product_category_id": row.get("product_category_id"),
+        "category_path": row.get("category_path") or "",
+        "offer_count": int(row.get("offer_count") or 0),
+        "representative_offer": _offer_payload(row)
+        if row.get("offer_id") is not None
+        else None,
+        "representative_reason": row.get("representative_reason") or "",
+    }
+
+
+@product_master_bp.route("/variants", methods=["GET"], strict_slashes=False)
+def fetch_product_variants():
+    """Return one row per canonical product variant with its representative offer."""
+    try:
+        page = max(request.args.get("page", 1, type=int), 1)
+        limit = max(1, min(request.args.get("limit", 20, type=int), 100))
+        search = (request.args.get("search") or request.args.get("name") or "").strip()
+        category_id = request.args.get(
+            "product_category_id", type=int
+        ) or request.args.get("category_id", type=int)
+        platform = (request.args.get("platform") or "").strip().lower()
+
+        clauses = []
+        params = {
+            "limit": limit,
+            "offset": (page - 1) * limit,
+        }
+        if search:
+            clauses.append(
+                "(LOWER(m.product_name) LIKE LOWER(:search) "
+                "OR LOWER(COALESCE(m.brand, '')) LIKE LOWER(:search) "
+                "OR LOWER(COALESCE(m.model, '')) LIKE LOWER(:search) "
+                "OR LOWER(COALESCE(m.size, '')) LIKE LOWER(:search))"
+            )
+            params["search"] = f"%{search}%"
+        if category_id is not None:
+            clauses.append("m.product_category_id = :category_id")
+            params["category_id"] = category_id
+        if platform:
+            clauses.append(
+                """
+                EXISTS (
+                    SELECT 1 FROM product_master_offer filter_offer
+                    WHERE filter_offer.master_id = m.master_id
+                      AND LOWER(filter_offer.platform) = :platform
+                )
+                """
+            )
+            params["platform"] = platform
+        where_clause = " WHERE " + " AND ".join(clauses) if clauses else ""
+
+        total = db.session.execute(
+            text(
+                "SELECT COUNT(*) FROM product_identity_master m"
+                + where_clause
+            ),
+            params,
+        ).scalar() or 0
+        rows = db.session.execute(
+            text(
+                """
+                SELECT m.master_id, m.product_name, m.brand AS master_brand,
+                       m.model AS master_model, m.size AS master_size,
+                       m.pack_count AS master_pack_count,
+                       m.color AS master_color, m.barcode AS master_barcode,
+                       m.product_category_id,
+                       c.path AS category_path, m.representative_offer_id,
+                       o.offer_id, o.platform, o.platform_name, o.source_id,
+                       o.source_product_id, o.title, o.brand AS offer_brand,
+                       o.model AS offer_model, o.size AS offer_size,
+                       o.pack_count AS offer_pack_count, o.color AS offer_color,
+                       o.barcode AS offer_barcode, o.source_url, o.image_url,
+                       o.price, o.list_price, o.availability, o.last_seen_at,
+                       (SELECT COUNT(*) FROM product_master_offer all_offers
+                        WHERE all_offers.master_id = m.master_id) AS offer_count,
+                       COALESCE(m.representative_reason, '') AS representative_reason
+                FROM product_identity_master m
+                LEFT JOIN master_categories c ON c.id = m.product_category_id
+                LEFT JOIN product_master_offer o
+                       ON o.offer_id = m.representative_offer_id
+                """
+                + where_clause
+                + """
+                ORDER BY m.master_id DESC
+                LIMIT :limit OFFSET :offset
+                """
+            ),
+            params,
+        ).mappings().all()
+        data = [_variant_row(dict(row)) for row in rows]
+        return jsonify(
+            {
+                "total_count": int(total),
+                "current_page": page,
+                "page_size": limit,
+                "total_pages": max(1, (int(total) + limit - 1) // limit),
+                "data": data,
+            }
+        ), 200
+    except Exception:
+        db.session.rollback()
+        logger.exception("Could not load canonical product variants.")
+        return jsonify({"error": "Could not load Product Master variants."}), 500
+
+
+@product_master_bp.route(
+    "/variants/<int:master_id>", methods=["GET"], strict_slashes=False
+)
+def fetch_product_variant_detail(master_id):
+    try:
+        master = db.session.execute(
+            text(
+                """
+                SELECT m.master_id, m.product_name, m.brand AS master_brand,
+                       m.model AS master_model, m.size AS master_size,
+                       m.pack_count AS master_pack_count,
+                       m.color AS master_color, m.barcode AS master_barcode,
+                       m.product_category_id,
+                       c.path AS category_path, m.representative_offer_id,
+                       COALESCE(m.representative_reason, '') AS representative_reason
+                FROM product_identity_master m
+                LEFT JOIN master_categories c ON c.id = m.product_category_id
+                WHERE m.master_id = :master_id
+                """
+            ),
+            {"master_id": master_id},
+        ).mappings().first()
+        if not master:
+            return jsonify({"error": "Product master not found."}), 404
+        offers = db.session.execute(
+            text(
+                """
+                SELECT offer_id, platform, platform_name, source_id,
+                       source_product_id, title, brand, model, size, pack_count,
+                       color, barcode, source_url, image_url, price, list_price,
+                       availability, last_seen_at
+                FROM product_master_offer
+                WHERE master_id = :master_id
+                ORDER BY platform, source_id
+                """
+            ),
+            {"master_id": master_id},
+        ).mappings().all()
+        result = _variant_row(dict(master))
+        result["offers"] = [_offer_payload(dict(offer)) for offer in offers]
+        return jsonify({"data": result}), 200
+    except Exception:
+        db.session.rollback()
+        logger.exception("Could not load product master detail.")
+        return jsonify({"error": "Could not load Product Master details."}), 500
+
+
+@product_master_bp.route("/marketplaces", methods=["GET"], strict_slashes=False)
+def fetch_product_master_marketplaces():
+    try:
+        rows = db.session.execute(
+            text(
+                """
+                SELECT platform, MAX(platform_name) AS platform_name
+                FROM product_master_offer
+                GROUP BY platform
+                ORDER BY platform
+                """
+            )
+        ).mappings().all()
+        return jsonify(
+            {
+                "data": [
+                    {
+                        "key": row["platform"],
+                        "name": row["platform_name"] or row["platform"],
+                    }
+                    for row in rows
+                ]
+            }
+        ), 200
+    except Exception:
+        db.session.rollback()
+        logger.exception("Could not load Product Master marketplaces.")
+        return jsonify({"error": "Could not load marketplaces."}), 500
+
+
+@product_master_bp.route("/categories", methods=["GET"], strict_slashes=False)
+def fetch_product_master_categories():
+    try:
+        rows = db.session.execute(
+            text(
+                """
+                SELECT id, name, path
+                FROM master_categories
+                WHERE is_active IS TRUE
+                ORDER BY path, id
+                """
+            )
+        ).mappings().all()
+        return jsonify(
+            {
+                "data": [
+                    {"id": int(row["id"]), "name": row["name"], "path": row["path"]}
+                    for row in rows
+                ]
+            }
+        ), 200
+    except Exception:
+        db.session.rollback()
+        logger.exception("Could not load HBD product categories.")
+        return jsonify({"error": "Could not load HBD product categories."}), 500
+
+
+@product_master_bp.route("/reviews", methods=["GET"], strict_slashes=False)
+def fetch_product_match_reviews():
+    status = (request.args.get("status") or "PENDING").upper()
+    if status not in {"PENDING", "ACCEPTED", "LINKED", "DISMISSED"}:
+        return jsonify({"error": "Unsupported review status."}), 400
+    try:
+        rows = db.session.execute(
+            text(
+                """
+                SELECT review_id, platform, source_id, source_row_id,
+                       proposed_master_id, reason, source_payload, candidates,
+                       status, created_at
+                FROM product_match_review
+                WHERE status = :status
+                ORDER BY review_id DESC
+                """
+            ),
+            {"status": status},
+        ).mappings().all()
+        data = []
+        for row in rows:
+            item = dict(row)
+            item["source_payload"] = _json_value(item["source_payload"], {})
+            item["candidates"] = _json_value(item["candidates"], [])
+            item["created_at"] = _iso(item["created_at"])
+            data.append(item)
+        return jsonify({"data": data}), 200
+    except Exception:
+        db.session.rollback()
+        logger.exception("Could not load Product Master review queue.")
+        return jsonify({"error": "Could not load the review queue."}), 500
+
+
+@product_master_bp.route("/offers/accept", methods=["POST"], strict_slashes=False)
+@jwt_required()
+def accept_product_offer():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Provide an offer as a JSON object."}), 400
+    try:
+        result = accept_offer(payload, master_id=payload.get("master_id"))
+        status = 202 if result.get("action") == "review" else 200
+        return jsonify(result), status
+    except LookupError as error:
+        db.session.rollback()
+        return jsonify({"error": str(error)}), 404
+    except ValueError as error:
+        db.session.rollback()
+        return jsonify({"error": str(error)}), 400
+    except Exception:
+        db.session.rollback()
+        logger.exception("Could not reconcile Product Master offer.")
+        return jsonify({"error": "Could not reconcile the marketplace offer."}), 500
+
+
+@product_master_bp.route(
+    "/reviews/<int:review_id>/accept", methods=["POST"], strict_slashes=False
+)
+@jwt_required()
+def accept_product_review(review_id):
+    data = request.get_json(silent=True) or {}
+    try:
+        review = db.session.execute(
+            text(
+                """
+                SELECT platform, source_id, source_payload, status
+                FROM product_match_review
+                WHERE review_id = :review_id
+                """
+            ),
+            {"review_id": review_id},
+        ).mappings().first()
+        if not review or review["status"] != "PENDING":
+            return jsonify({"error": "Pending product review was not found."}), 404
+        record = _json_value(review["source_payload"], {})
+        record["platform"] = review["platform"]
+        record["source_id"] = review["source_id"]
+
+        reviewer_variant = data.get("variant")
+        if reviewer_variant is not None:
+            if not isinstance(reviewer_variant, dict):
+                return jsonify({"error": "variant must be an object."}), 400
+            variant = dict(record.get("variant") or {})
+            variant.update(reviewer_variant)
+            record["variant"] = variant
+
+        for field in ("product_name", "brand", "barcode", "product_category_id"):
+            if field in data and data[field] not in (None, ""):
+                record[field] = data[field]
+
+        result = accept_offer(record, master_id=data.get("master_id"))
+        if result.get("action") == "review":
+            return jsonify({"data": result}), 202
+        status = "LINKED" if data.get("master_id") is not None else "ACCEPTED"
+        db.session.execute(
+            text(
+                """
+                UPDATE product_match_review
+                SET status = :status, resolved_master_id = :master_id,
+                    resolved_at = CURRENT_TIMESTAMP
+                WHERE review_id = :review_id
+                """
+            ),
+            {
+                "status": status,
+                "master_id": result["master_id"],
+                "review_id": review_id,
+            },
+        )
+        db.session.commit()
+        result["review_status"] = status
+        return jsonify({"data": result}), 200
+    except LookupError as error:
+        db.session.rollback()
+        return jsonify({"error": str(error)}), 404
+    except ValueError as error:
+        db.session.rollback()
+        return jsonify({"error": str(error)}), 400
+    except Exception:
+        db.session.rollback()
+        logger.exception("Could not accept Product Master review.")
+        return jsonify({"error": "Could not accept the incoming product."}), 500
+
+
+@product_master_bp.route("/backfill", methods=["POST"], strict_slashes=False)
+@jwt_required()
+def backfill_product_master():
+    data = request.get_json(silent=True) or {}
+    try:
+        result = backfill_legacy_rows(
+            batch_size=data.get("limit", 500),
+            after_id=data.get("after_id", 0),
+        )
+        return jsonify(result), 200
+    except (TypeError, ValueError) as error:
+        db.session.rollback()
+        return jsonify({"error": str(error)}), 400
+    except Exception:
+        db.session.rollback()
+        logger.exception("Product Master backfill failed.")
+        return jsonify({"error": "Product Master backfill failed."}), 500
+
 
 @product_master_bp.route("/fetch-data", methods=["GET"], strict_slashes=False)
 def fetch_product_master_data():
-    """Retrieve paginated product records directly from product_master database table"""
+    """Keep the original source-row endpoint available for legacy screens."""
     try:
-        page = request.args.get("page", 1, type=int)
-        limit = request.args.get("limit", 20, type=int)
-        
-        # Search and filter inputs
-        search_name = request.args.get("name", "", type=str).strip()
-        search_category = request.args.get("category", "", type=str).strip()
-        search_source = request.args.get("source", "", type=str).strip()
-
-        # Hard cap to protect DB performance
-        limit = max(1, min(limit, 100))
-
+        page = max(request.args.get("page", 1, type=int), 1)
+        limit = max(1, min(request.args.get("limit", 20, type=int), 100))
         conditions = []
-        params = {}
-
+        params = {
+            "limit": limit,
+            "offset": (page - 1) * limit,
+        }
+        search_name = (request.args.get("name") or "").strip()
+        search_category = (request.args.get("category") or "").strip()
+        source = (request.args.get("source") or "").strip()
         if search_name:
-            conditions.append("product_name LIKE :search_name")
+            conditions.append("LOWER(product_name) LIKE LOWER(:search_name)")
             params["search_name"] = f"%{search_name}%"
-
         if search_category:
-            conditions.append("category_name LIKE :search_category")
+            conditions.append("LOWER(category_name) LIKE LOWER(:search_category)")
             params["search_category"] = f"%{search_category}%"
-
-        if search_source:
-            conditions.append("LOWER(marketplace_name) = LOWER(:search_source)")
-            params["search_source"] = search_source
-
-        where_clause = ""
-        if conditions:
-            where_clause = " AND " + " AND ".join(conditions)
-
-        # 1. Total records count
-        count_query = f"SELECT COUNT(*) FROM product_master WHERE 1=1 {where_clause}"
-        total_count = db.session.execute(text(count_query), params).scalar() or 0
-
-        # Calculate pages
-        total_pages = (total_count + limit - 1) // limit
-
-        # 2. Fetch records
-        offset = (page - 1) * limit
-        select_query = f"""
-            SELECT 
-                id, marketplace_name, asin, product_name, brand, price, list_price, 
-                stars, reviews, availability, category_name, product_url, img_url, 
-                manufacturer, is_best_seller
-            FROM product_master 
-            WHERE 1=1 {where_clause}
-            ORDER BY id DESC
-            LIMIT :limit OFFSET :offset
-        """
-        
-        # Add pagination params
-        query_params = {**params, "limit": limit, "offset": offset}
-        rows = db.session.execute(text(select_query), query_params).mappings().fetchall()
-
+        if source:
+            conditions.append("LOWER(marketplace_name) = LOWER(:source)")
+            params["source"] = source
+        where_clause = (
+            " WHERE " + " AND ".join(conditions) if conditions else ""
+        )
+        total = db.session.execute(
+            text("SELECT COUNT(*) FROM product_master" + where_clause), params
+        ).scalar() or 0
+        rows = db.session.execute(
+            text(
+                """
+                SELECT id, marketplace_name, asin, product_name, brand, price,
+                       list_price, stars, reviews, availability, category_name,
+                       product_url, img_url, manufacturer, is_best_seller
+                FROM product_master
+                """
+                + where_clause
+                + " ORDER BY id DESC LIMIT :limit OFFSET :offset"
+            ),
+            params,
+        ).mappings().all()
         data = []
-        for r in rows:
-            data.append({
-                "id": int(r["id"]),
-                "marketplace_name": r["marketplace_name"] or "",
-                "asin": r["asin"] or "",
-                "product_name": r["product_name"] or "",
-                "brand": r["brand"] or "",
-                "price": float(r["price"]) if r["price"] is not None else 0.0,
-                "list_price": float(r["list_price"]) if r["list_price"] is not None else 0.0,
-                "stars": float(r["stars"]) if r["stars"] is not None else 0.0,
-                "reviews": int(r["reviews"]) if r["reviews"] is not None else 0,
-                "availability": r["availability"] or "",
-                "category_name": r["category_name"] or "",
-                "product_url": r["product_url"] or "",
-                "img_url": r["img_url"] or "",
-                "manufacturer": r["manufacturer"] or "",
-                "is_best_seller": bool(r["is_best_seller"])
-            })
-
-        return jsonify({
-            "total_count": total_count,
-            "total_pages": total_pages,
-            "current_page": page,
-            "data": data
-        }), 200
-
-    except Exception as e:
-        print(f"❌ Product Master Fetch Error: {str(e)}")
-        return jsonify({"error": str(e)}), 500
+        for row in rows:
+            item = dict(row)
+            item["id"] = int(item["id"])
+            item["price"] = _float(item["price"]) or 0.0
+            item["list_price"] = _float(item["list_price"]) or 0.0
+            item["stars"] = _float(item["stars"]) or 0.0
+            item["reviews"] = int(item["reviews"] or 0)
+            item["is_best_seller"] = bool(item["is_best_seller"])
+            data.append(item)
+        return jsonify(
+            {
+                "total_count": int(total),
+                "total_pages": max(1, (int(total) + limit - 1) // limit),
+                "current_page": page,
+                "data": data,
+            }
+        ), 200
+    except Exception:
+        db.session.rollback()
+        logger.exception("Could not load legacy Product Master source rows.")
+        return jsonify({"error": "Could not load legacy product records."}), 500
