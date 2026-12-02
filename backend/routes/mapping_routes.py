@@ -259,9 +259,6 @@ def get_listings_stats():
     """Get executive KPI summary for listing-to-product mapping engine."""
     stats = bpm_service.get_listings_mapping_stats()
     return jsonify(status='success', data=stats)
-    """Get executive KPI summary for listing-to-product mapping engine."""
-    stats = bpm_service.get_listings_mapping_stats()
-    return jsonify(status='success', data=stats)
 
 
 @mapping_bp.route('/listings/auto-link', methods=['POST'])

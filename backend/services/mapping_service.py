@@ -35,8 +35,8 @@ def local_associations_enabled():
 
 def postgres_associations_enabled():
     config = current_app.config
-    return (config.get('MAPPING_POSTGRES_ASSOCIATIONS_ENABLED', True) is True
-            and config.get('MAPPING_DEPLOYMENT_ENV', 'staging') in ('local', 'staging', 'production')
+    return (config.get('MAPPING_POSTGRES_ASSOCIATIONS_ENABLED') is True
+            and config.get('MAPPING_DEPLOYMENT_ENV') in ('local', 'staging', 'production')
             and db.engine.dialect.name == 'postgresql'
             and (not config.get('MAPPING_POSTGRES_DATABASE') or config.get('MAPPING_POSTGRES_DATABASE') == db.engine.url.database))
 

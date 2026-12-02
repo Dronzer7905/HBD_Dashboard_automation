@@ -101,7 +101,7 @@ class Config:
     MAPPING_ADMIN_IDS = os.getenv('MAPPING_ADMIN_IDS', '1,2,3,4')
     MAPPING_POSTGRES_ASSOCIATIONS_ENABLED = os.getenv('MAPPING_POSTGRES_ASSOCIATIONS_ENABLED', 'true').lower() == 'true'
     MAPPING_DEPLOYMENT_ENV = os.getenv('MAPPING_DEPLOYMENT_ENV', 'staging')
-    MAPPING_POSTGRES_DATABASE = os.getenv('MAPPING_POSTGRES_DATABASE', 'testpostgrey')
+    MAPPING_POSTGRES_DATABASE = os.getenv('MAPPING_POSTGRES_DATABASE', '')
     # Provisional junction storage is opt-in and additionally restricted to SQLite.
     MAPPING_LOCAL_ASSOCIATIONS_ENABLED = os.getenv('MAPPING_LOCAL_ASSOCIATIONS_ENABLED', 'false').lower() == 'true'
 
