@@ -1,7 +1,10 @@
 import axios from 'axios';
 
-// 1. Force the API Base URL to point to your Python server port
-const API_BASE_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8001/api";
+// 1. Force the API Base URL to point to your Python server port (ensuring /api suffix when VITE_API_URL is an origin)
+const _rawApiUrl = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "");
+const API_BASE_URL = _rawApiUrl
+  ? (_rawApiUrl.endsWith("/api") ? _rawApiUrl : `${_rawApiUrl}/api`)
+  : "http://127.0.0.1:8001/api";
 
 // 2. Create the Axios Instance
 const api = axios.create({
