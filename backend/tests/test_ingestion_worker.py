@@ -12,6 +12,7 @@ from celery import Celery
 from celery.contrib.testing.worker import start_worker
 
 import test_ingestion as fixture
+from celery_queues import configure_task_queues
 
 
 class WorkerIntegrationTests(unittest.TestCase):
@@ -22,8 +23,8 @@ class WorkerIntegrationTests(unittest.TestCase):
         self.worker_app = Celery('bg113-worker-integration', broker='memory://', backend='cache+memory://')
         self.worker_app.conf.update(task_always_eager=False, task_ignore_result=True,
             task_track_started=True, result_expires=1200,
-            task_routes={'tasks.bulk_ingest.*': {'queue': 'heavy_ingestion'}},
             imports=['tasks.bulk_ingest'])
+        configure_task_queues(self.worker_app)
         self.worker_app.loader.import_default_modules()
         self.addCleanup(self.worker_app.close)
         config = ModuleType('config')

@@ -1,4 +1,4 @@
-export const apps = [
+module.exports = { apps: [
     {
         name: "flask-api",
         script: "app.py",
@@ -15,13 +15,46 @@ export const apps = [
     {
         name: "celery-worker",
         script: "venv/bin/celery",
-        args: "-A celery_app worker --loglevel=info -P gevent -c 100 -Q celery,heavy_ingestion", // Consume legacy and bulk queues
+        args: "-A celery_app.celery worker --loglevel=info -P gevent -c 2 -Q default,celery --hostname=hbd-default@%h",
         interpreter: "none",
+        instances: 1,
         watch: false,
-        max_memory_restart: "1G", // Kills & Restarts worker if it exceeds 1GB RAM
-        env: {
-            NODE_ENV: "production",
-        }
+        kill_timeout: 600000,
+        max_memory_restart: "1G",
+        env: { NODE_ENV: "production" }
+    },
+    {
+        name: "celery-news-worker",
+        script: "venv/bin/celery",
+        args: "-A celery_app.celery worker --loglevel=info -P gevent -c 2 -Q fast_news --hostname=hbd-fast_news@%h",
+        interpreter: "none",
+        instances: 1,
+        watch: false,
+        kill_timeout: 600000,
+        max_memory_restart: "1G",
+        env: { NODE_ENV: "production" }
+    },
+    {
+        name: "celery-commerce-worker",
+        script: "venv/bin/celery",
+        args: "-A celery_app.celery worker --loglevel=info -P gevent -c 2 -Q quick_commerce --hostname=hbd-quick_commerce@%h",
+        interpreter: "none",
+        instances: 1,
+        watch: false,
+        kill_timeout: 600000,
+        max_memory_restart: "1G",
+        env: { NODE_ENV: "production" }
+    },
+    {
+        name: "celery-heavy-worker",
+        script: "venv/bin/celery",
+        args: "-A celery_app.celery worker --loglevel=info -P gevent -c 1 -Q heavy_ingestion --hostname=hbd-heavy_ingestion@%h",
+        interpreter: "none",
+        instances: 1,
+        watch: false,
+        kill_timeout: 600000,
+        max_memory_restart: "1G",
+        env: { NODE_ENV: "production" }
     },
     {
         name: "gdrive-orchestrator",
@@ -34,4 +67,4 @@ export const apps = [
             NODE_ENV: "production",
         }
     }
-];
+] };

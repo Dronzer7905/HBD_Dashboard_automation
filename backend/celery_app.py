@@ -4,8 +4,10 @@ warnings.filterwarnings("ignore", module="requests")
 
 import sys
 
-# Only monkeypatch gevent if running as the Celery worker process
-if any('celery' in arg.lower() for arg in sys.argv):
+# Only patch for an explicitly selected gevent pool; keep the solo fallback usable.
+if ('--pool=gevent' in sys.argv or '-Pgevent' in sys.argv or
+        any(arg in ('-P', '--pool') and index + 1 < len(sys.argv) and
+            sys.argv[index + 1] == 'gevent' for index, arg in enumerate(sys.argv))):
     from gevent import monkey
     monkey.patch_all()
 
@@ -34,6 +36,7 @@ from logging.handlers import TimedRotatingFileHandler
 from celery import Celery
 from celery.schedules import crontab
 from celery.signals import worker_ready, setup_logging
+from celery_queues import configure_task_queues, monitored_queue_names
 # ... (rest of imports)
 
 celery = Celery("tasks")
@@ -56,7 +59,8 @@ def setup_celery_logging(**kwargs):
     # Setup logging to file (rotates daily)
     log_dir = pathlib.Path(__file__).parent / 'logs' / 'celery'
     log_dir.mkdir(parents=True, exist_ok=True)
-    log_filename = log_dir / f"celery_{datetime.now().strftime('%Y-%m-%d')}.log"
+    # Isolated workers must not rotate the same file concurrently.
+    log_filename = log_dir / f"celery_{datetime.now().strftime('%Y-%m-%d')}_{os.getpid()}.log"
 
     # Define format: Date Time | Level | Logger | Message
     log_format = '%(asctime)s | %(levelname)s | %(name)-15s : %(message)s'
@@ -94,7 +98,7 @@ def setup_celery_logging(**kwargs):
     # Silence 'Task succeeded' default log
     logging.getLogger('celery.app.trace').setLevel(logging.WARNING)
 
-# SECTION 2: Celery Worker — Full Optimized Config
+# SECTION 2: Celery Worker - Full Optimized Config
 celery.conf.update(
     broker_url = os.getenv("CELERY_BROKER_URL"),
     # Use DB 1 for results to separate them from the task queue (DB 0)
@@ -158,11 +162,8 @@ celery.conf.beat_schedule = {
 
 celery.autodiscover_tasks(["tasks"])
 
-# Bulk tasks have their own queue; existing task routing is retained.
-celery.conf.task_routes = {
-    **(celery.conf.task_routes or {}),
-    'tasks.bulk_ingest.*': {'queue': 'heavy_ingestion'},
-}
+# BG-1.1: four workload queues, with legacy celery messages still consumable.
+configure_task_queues(celery)
 import tasks.bulk_ingest
 
 import tasks.listings_task.upload_asklaila_task
@@ -207,20 +208,18 @@ import tasks.auto_clean_pipeline
 # SECTION 7: Queue Backlog Monitor
 def check_queue_health():
     """
-    Checks the default Celery queue length dynamically.
-    Returns: int (queue length)
+    Checks all configured workload queues and the legacy backlog.
+    Returns: int (total queued messages)
     """
     try:
         broker_url = os.getenv("CELERY_BROKER_URL", "redis://localhost:6379/0")
         r = redis.from_url(broker_url)
         
-        # Dynamic queue name detection
-        default_queue = celery.conf.task_default_queue or 'celery'
-        
-        length = r.llen(default_queue)
+        depths = {queue: r.llen(queue) for queue in monitored_queue_names(celery)}
+        length = sum(depths.values())
         
         if length > 100:
-            logging.warning(f"[ALERT] High Queue Depth: {length} pending tasks in '{default_queue}'!")
+            logging.warning("[ALERT] High Queue Depth: %s pending tasks across %s", length, depths)
             
             # Slack Webhook Integration (set SLACK_WEBHOOK_URL in .env)
             slack_url = os.getenv('SLACK_WEBHOOK_URL')

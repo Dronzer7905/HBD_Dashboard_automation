@@ -6,6 +6,7 @@ import uuid
 import redis
 import sqlalchemy as sa
 
+from celery_queues import monitored_queue_names
 from services.ingestion_storage import IngestionError
 from services.ingestion_store import now
 
@@ -158,7 +159,7 @@ def runtime_health():
     try:
         store = get_redis(celery)
         store.ping()
-        queues = {celery.conf.task_default_queue or 'celery', 'heavy_ingestion'}
+        queues = monitored_queue_names(celery)
         broker = {'status': 'healthy', 'queue_depth': {q: store.llen(q) for q in sorted(queues)}}
     except Exception:
         pass
@@ -173,7 +174,7 @@ def schedulers_status():
     try:
         store = get_redis(celery)
         store.ping()
-        queues = {celery.conf.task_default_queue or 'celery', 'heavy_ingestion'}
+        queues = monitored_queue_names(celery)
         broker_health = {'status': 'healthy', 'queue_depth': {q: store.llen(q) for q in sorted(queues)}}
     except Exception:
         store = None
