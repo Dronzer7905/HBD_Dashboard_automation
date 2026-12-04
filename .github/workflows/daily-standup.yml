@@ -1,0 +1,40 @@
+name: Daily Discord Standup Reminder
+
+on:
+  schedule:
+    # 9:00 AM IST = 03:30 UTC (Mon-Sat)
+    - cron: '30 3 * * 1-6'
+    # 2:00 PM IST = 08:30 UTC (Mon-Sat)
+    - cron: '30 8 * * 1-6'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Standup message format'
+        required: false
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - morning
+          - afternoon
+          - wednesday
+          - saturday
+
+permissions:
+  issues: read
+
+jobs:
+  remind:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Send task-aware Discord standup reminder
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STANDUP_WEBHOOK_URL: ${{ secrets.STANDUP_WEBHOOK_URL }}
+          STANDUP_MODE: ${{ inputs.mode || 'auto' }}
+        run: python .github/scripts/discord_standup.py
