@@ -21,6 +21,7 @@ on:
           - saturday
 
 permissions:
+  contents: read
   issues: read
 
 jobs:
