@@ -132,7 +132,7 @@ def fetch_product_variants():
                        m.pack_count AS master_pack_count,
                        m.color AS master_color, m.barcode AS master_barcode,
                        m.product_category_id,
-                       c.path AS category_path, m.representative_offer_id,
+                       c.category_path AS category_path, m.representative_offer_id,
                        o.offer_id, o.platform, o.platform_name, o.source_id,
                        o.source_product_id, o.title, o.brand AS offer_brand,
                        o.model AS offer_model, o.size AS offer_size,
@@ -143,7 +143,7 @@ def fetch_product_variants():
                         WHERE all_offers.master_id = m.master_id) AS offer_count,
                        COALESCE(m.representative_reason, '') AS representative_reason
                 FROM product_identity_master m
-                LEFT JOIN master_categories c ON c.id = m.product_category_id
+                LEFT JOIN product_category_master c ON c.id = m.product_category_id
                 LEFT JOIN product_master_offer o
                        ON o.offer_id = m.representative_offer_id
                 """
@@ -184,10 +184,10 @@ def fetch_product_variant_detail(master_id):
                        m.pack_count AS master_pack_count,
                        m.color AS master_color, m.barcode AS master_barcode,
                        m.product_category_id,
-                       c.path AS category_path, m.representative_offer_id,
+                       c.category_path AS category_path, m.representative_offer_id,
                        COALESCE(m.representative_reason, '') AS representative_reason
                 FROM product_identity_master m
-                LEFT JOIN master_categories c ON c.id = m.product_category_id
+                LEFT JOIN product_category_master c ON c.id = m.product_category_id
                 WHERE m.master_id = :master_id
                 """
             ),
@@ -254,17 +254,22 @@ def fetch_product_master_categories():
         rows = db.session.execute(
             text(
                 """
-                SELECT id, name, path
-                FROM master_categories
-                WHERE is_active IS TRUE
-                ORDER BY path, id
+                SELECT id, marketplace_name, category_name, category_path
+                FROM product_category_master
+                ORDER BY marketplace_name, category_path, id
                 """
             )
         ).mappings().all()
         return jsonify(
             {
                 "data": [
-                    {"id": int(row["id"]), "name": row["name"], "path": row["path"]}
+                    {
+                        "id": int(row["id"]),
+                        "marketplace_name": row["marketplace_name"],
+                        "name": row["category_name"],
+                        "category_path": row["category_path"],
+                        "path": row["category_path"],
+                    }
                     for row in rows
                 ]
             }
@@ -287,8 +292,18 @@ def fetch_product_match_reviews():
                 SELECT review_id, platform, source_id, source_row_id,
                        proposed_master_id, reason, source_payload, candidates,
                        status, created_at
-                FROM product_match_review
-                WHERE status = :status
+                FROM (
+                    SELECT review_id, platform, source_id, source_row_id,
+                           proposed_master_id, reason, source_payload, candidates,
+                           status, created_at,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY COALESCE(source_row_id, review_id)
+                               ORDER BY review_id DESC
+                           ) AS source_rank
+                    FROM product_match_review
+                    WHERE status = :status
+                ) pending_reviews
+                WHERE source_rank = 1
                 ORDER BY review_id DESC
                 """
             ),
@@ -340,7 +355,7 @@ def accept_product_review(review_id):
         review = db.session.execute(
             text(
                 """
-                SELECT platform, source_id, source_payload, status
+                SELECT platform, source_id, source_row_id, source_payload, status
                 FROM product_match_review
                 WHERE review_id = :review_id
                 """
@@ -376,12 +391,16 @@ def accept_product_review(review_id):
                 SET status = :status, resolved_master_id = :master_id,
                     resolved_at = CURRENT_TIMESTAMP
                 WHERE review_id = :review_id
+                   OR (:source_row_id IS NOT NULL
+                       AND source_row_id = :source_row_id
+                       AND status = 'PENDING')
                 """
             ),
             {
                 "status": status,
                 "master_id": result["master_id"],
                 "review_id": review_id,
+                "source_row_id": review["source_row_id"],
             },
         )
         db.session.commit()
