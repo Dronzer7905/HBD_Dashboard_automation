@@ -464,7 +464,11 @@ class IngestionTests(unittest.TestCase):
                          {'fast_news', 'quick_commerce', 'heavy_ingestion', 'default', 'celery'})
         self.assertEqual(response.json['health']['workers']['online_workers'], 1)
         self.assertEqual(response.json['schedulers']['news']['status'], 'not_implemented')
-        self.assertEqual(response.json['health']['beat']['status'], 'unknown')
+        self.assertEqual(response.json['health']['beat']['status'], 'offline')
+        self.assertFalse(response.json['schedulers']['news']['enabled'])
+        self.assertEqual(response.json['schedulers']['news']['disabled_reason'], 'task_unavailable')
+        self.redis.set(monitor.LEASE_KEY, 'synthetic-owned-beat')
+        self.assertEqual(self.client.get('/api/schedulers/status', headers=self.headers).json['health']['beat']['status'], 'healthy')
         self.celery.control.inspect = lambda **kw: SimpleNamespace(stats=lambda: {})
         self.assertEqual(self.client.get('/api/schedulers/status', headers=self.headers).json['status'], 'degraded')
 

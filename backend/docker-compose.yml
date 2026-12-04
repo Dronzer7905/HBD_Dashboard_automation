@@ -60,5 +60,12 @@ services:
     <<: *worker
     command: celery -A celery_app.celery worker --loglevel=info -P gevent -c 1 -Q heavy_ingestion --hostname=hbd-heavy_ingestion@%h
 
+  beat:
+    <<: *worker
+    command: celery -A celery_app.celery beat --loglevel=info --scheduler celery_scheduler:VerifiedScheduler --schedule /app/tmp/beat/schedule --pidfile /tmp/hbd-beat.pid
+    volumes:
+      - beat_state:/app/tmp/beat
+
 volumes:
+  beat_state:
   uploads:

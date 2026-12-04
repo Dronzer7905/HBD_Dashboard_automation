@@ -187,13 +187,21 @@ class PostgresMappingTests(unittest.TestCase):
 
     def test_feature_environment_and_database_fail_closed(self):
         for key,value in [('MAPPING_POSTGRES_ASSOCIATIONS_ENABLED',False),
-                          ('MAPPING_DEPLOYMENT_ENV','production'),('MAPPING_POSTGRES_DATABASE','wrong_database')]:
+                          ('MAPPING_DEPLOYMENT_ENV','unsupported'),('MAPPING_POSTGRES_DATABASE','wrong_database')]:
             original=self.app.config[key]; self.app.config[key]=value
             try:
                 self.assertEqual(self.post().json['code'],'local_associations_disabled')
             finally:
                 self.app.config[key]=original
         self.assertEqual(self.count(Association),0)
+
+    def test_explicit_production_feature_gate_is_supported(self):
+        # Main intentionally added production support; this is still an owned
+        # disposable database, never the company runtime.
+        self.app.config['MAPPING_DEPLOYMENT_ENV'] = 'production'
+        response = self.post()
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertGreater(self.count(Association), 0)
 
     def test_real_unique_fk_and_check_constraints(self):
         self.post(data=self.payload([101]))

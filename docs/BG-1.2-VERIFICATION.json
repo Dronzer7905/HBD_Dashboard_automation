@@ -1,0 +1,56 @@
+{
+  "date": "2026-12-04",
+  "baseline": "598408863751f572f133ee9c84a061b0b51eb2f6",
+  "branch": "bhargav/BG-1.1-1.2-verified",
+  "python": "3.13.18",
+  "celery": "5.7.0",
+  "postgres": "18.7",
+  "suites": {
+    "celery": {
+      "tests": 23,
+      "passed": 23,
+      "skipped": 0,
+      "success": true,
+      "log_file": "hbd-ci313-celery.log"
+    },
+    "mapping": {
+      "tests": 84,
+      "passed": 84,
+      "skipped": 0,
+      "success": true,
+      "log_file": "hbd-ci313-mapping.log"
+    },
+    "ingestion": {
+      "tests": 46,
+      "passed": 36,
+      "skipped": 10,
+      "success": true,
+      "log_file": "hbd-ci313-ingestion.log"
+    },
+    "mapping-pg": {
+      "tests": 30,
+      "passed": 30,
+      "skipped": 0,
+      "success": true,
+      "log_file": "hbd-ci313-mapping-pg.log"
+    },
+    "ingestion-pg": {
+      "tests": 46,
+      "passed": 46,
+      "skipped": 0,
+      "success": true,
+      "log_file": "hbd-ci313-ingestion-pg.log"
+    }
+  },
+  "passed_executions": 219,
+  "skipped_executions": 10,
+  "production_verified": false,
+  "live_redis_lease_verified": false,
+  "planned_scraper_tasks_present": false,
+  "pr_created": false,
+  "remote_ci": {
+    "workflow": "Ingestion API checks",
+    "requirement": "Check the exact pushed head; all steps must pass before a PR",
+    "checked_in_this_file": false
+  }
+}

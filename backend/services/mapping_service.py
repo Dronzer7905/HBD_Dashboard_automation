@@ -414,7 +414,7 @@ def auto_map(data, actor=None):
         text_value(platform, 'platform_name', 100)
     if not dry_run:
         prepare_write_transaction()
-    query = source_query(platform).filter(PlatformCategoryMapping.id > after_id)
+    query = source_query(platform, status='unmapped').filter(PlatformCategoryMapping.id > after_id)
     if not dry_run:
         # OF prevents locking the nullable side of the joined category load.
         query = query.with_for_update(of=PlatformCategoryMapping)

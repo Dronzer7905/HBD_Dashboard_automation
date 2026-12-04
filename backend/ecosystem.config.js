@@ -57,6 +57,16 @@ module.exports = { apps: [
         env: { NODE_ENV: "production" }
     },
     {
+        name: "beat",
+        script: "venv/bin/celery",
+        args: "-A celery_app.celery beat --loglevel=info --scheduler celery_scheduler:VerifiedScheduler --schedule /tmp/hbd-beat-schedule --pidfile /tmp/hbd-beat.pid",
+        interpreter: "none",
+        instances: 1,
+        watch: false,
+        kill_timeout: 10000,
+        env: { NODE_ENV: "production" }
+    },
+    {
         name: "gdrive-orchestrator",
         script: "worker_etl.py",
         interpreter: "python",

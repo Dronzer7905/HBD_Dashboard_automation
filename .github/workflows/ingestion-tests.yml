@@ -7,7 +7,7 @@ on:
       - 'supervisord.conf'
       - '.github/workflows/ingestion-tests.yml'
   push:
-    branches: ['bhargav/BG-1.13-guided-ingestion', 'bhargav/BG-1.1-queue-routing']
+    branches: ['bhargav/BG-1.13-guided-ingestion', 'bhargav/BG-1.1-queue-routing', 'bhargav/BG-1.1-1.2-verified']
 
 permissions:
   contents: read
@@ -27,7 +27,7 @@ jobs:
           flask-cors flask-mail flask-migrate celery redis psycopg2-binary
           'openpyxl>=3.1.5,<4' 'defusedxml>=0.7.1,<1' PyYAML
       - name: Celery routing, launcher contracts and isolated workers
-        run: python -m unittest discover -s backend/tests -p 'test_celery_queues.py' -v
+        run: python -m unittest discover -s backend/tests -p 'test_celery*.py' -v
       - name: SQLite mapping regressions
         run: python -m unittest discover -s backend/tests -p 'test_mapping*.py' -q
       - name: SQLite ingestion and actual Celery worker
