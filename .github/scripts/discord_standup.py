@@ -1,0 +1,224 @@
+"""Daily & weekly Discord standup reminder tailored to assigned GitHub issues."""
+
+from __future__ import annotations
+
+import argparse
+from collections import defaultdict
+from datetime import datetime, timedelta, timezone
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+MODE_CONFIG = {
+    "morning": {
+        "title": "Morning Check-In (9:00 AM IST)",
+        "color": 0x3498DB,
+        "prompt": (
+            "Please reply in this thread with your plan for today's 4-hour block:\n"
+            "• **Today's target** on your assigned issue(s)\n"
+            "• **Any blockers** needing lead/team input"
+        ),
+    },
+    "afternoon": {
+        "title": "Afternoon Task Update (2:00 PM IST)",
+        "color": 0x2ECC71,
+        "prompt": (
+            "Please share your daily progress update:\n"
+            "• **Completed / in-progress** on your assigned issue(s)\n"
+            "• **PR or branch link** (if pushed)\n"
+            "• **Blockers / ETA** to wrap up"
+        ),
+    },
+    "wednesday": {
+        "title": "Mid-Week Module Progress Check (Wednesday 2:00 PM IST)",
+        "color": 0xF39C12,
+        "prompt": (
+            "Mid-week checkpoint — please reply with:\n"
+            "• **Module completion %** for each assigned issue\n"
+            "• **What is tested & working** vs. remaining\n"
+            "• **Risks or scope questions** before Saturday's weekly review"
+        ),
+    },
+    "saturday": {
+        "title": "Weekly Update & Wrap-Up (Saturday 2:00 PM IST)",
+        "color": 0x9B59B6,
+        "prompt": (
+            "Weekly wrap-up — please reply with:\n"
+            "• **Summary of work shipped** this week (include PR links)\n"
+            "• **Open items / carryover** for next week\n"
+            "• **Any pending reviews** needed from `@Dronzer7905` or owner"
+        ),
+    },
+}
+
+
+def resolve_mode(ist_now: datetime, override: str | None) -> str:
+    """Determine which standup template to send based on IST time or override."""
+    if override and override != "auto":
+        if override not in MODE_CONFIG:
+            raise ValueError(f"Unsupported mode: {override}")
+        return override
+    if ist_now.hour < 12:
+        return "morning"
+    if ist_now.weekday() == 2:  # Wednesday
+        return "wednesday"
+    if ist_now.weekday() == 5:  # Saturday
+        return "saturday"
+    return "afternoon"
+
+
+def fetch_open_issues(repo: str, token: str | None) -> list[dict]:
+    """Fetch open non-PR issues from GitHub REST API."""
+    url = f"https://api.github.com/repos/{repo}/issues?state=open&per_page=100"
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "hbd-discord-standup",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        items = json.loads(resp.read().decode("utf-8"))
+    return [item for item in items if "pull_request" not in item]
+
+
+def group_issues_by_assignee(issues: list[dict]) -> tuple[dict[str, list[dict]], list[dict]]:
+    """Group open issues by assignee login, separating unassigned issues."""
+    by_user: dict[str, list[dict]] = defaultdict(list)
+    unassigned: list[dict] = []
+    for issue in issues:
+        assignees = issue.get("assignees") or []
+        if not assignees:
+            unassigned.append(issue)
+            continue
+        for person in assignees:
+            by_user[person["login"]].append(issue)
+    return dict(sorted(by_user.items(), key=lambda kv: kv[0].lower())), unassigned
+
+
+def format_issue_lines(issues: list[dict], max_chars: int = 1000) -> str:
+    """Format issue list into bulleted markdown links within Discord field limit."""
+    lines: list[str] = []
+    total = 0
+    for idx, issue in enumerate(issues):
+        title = issue["title"].strip()
+        if len(title) > 70:
+            title = title[:67] + "..."
+        line = f"• [#{issue['number']} {title}]({issue['html_url']})"
+        if total + len(line) + 1 > max_chars:
+            remaining = len(issues) - idx
+            lines.append(f"• *...and {remaining} more*")
+            break
+        lines.append(line)
+        total += len(line) + 1
+    return "\n".join(lines)
+
+
+def build_payload(repo: str, mode: str, ist_now: datetime, issues: list[dict]) -> dict:
+    """Build the Discord webhook JSON payload."""
+    cfg = MODE_CONFIG[mode]
+    by_user, unassigned = group_issues_by_assignee(issues)
+
+    fields: list[dict] = []
+    for login, user_issues in by_user.items():
+        if len(fields) >= 24:
+            break
+        fields.append(
+            {
+                "name": f"@{login} ({len(user_issues)} open)",
+                "value": format_issue_lines(user_issues),
+                "inline": False,
+            }
+        )
+
+    if unassigned and len(fields) < 25:
+        fields.append(
+            {
+                "name": f"Unassigned ({len(unassigned)})",
+                "value": format_issue_lines(unassigned),
+                "inline": False,
+            }
+        )
+
+    if not fields:
+        fields.append(
+            {
+                "name": "Active GitHub Tasks",
+                "value": "No open assigned GitHub issues right now. Reply with any ongoing work or blockers.",
+                "inline": False,
+            }
+        )
+
+    date_str = ist_now.strftime("%a, %d %b %Y")
+    return {
+        "username": "HBD Task Manager",
+        "embeds": [
+            {
+                "title": f"{cfg['title']} — {date_str}",
+                "description": cfg["prompt"],
+                "color": cfg["color"],
+                "fields": fields,
+                "footer": {
+                    "text": f"{repo} • Open assigned issues synced from GitHub"
+                },
+            }
+        ],
+    }
+
+
+def post_to_discord(webhook_url: str, payload: dict) -> None:
+    """Send JSON payload to a Discord webhook URL."""
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        webhook_url,
+        data=data,
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "hbd-discord-standup",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            if resp.status not in (200, 204):
+                raise RuntimeError(f"Unexpected Discord status: {resp.status}")
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Discord webhook failed ({exc.code}): {body}") from exc
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dry-run", action="store_true", help="Print payload instead of posting")
+    args = parser.parse_args()
+
+    repo = os.environ.get("GITHUB_REPOSITORY", "honeybee-digital/HBD_Dashboard_automation")
+    token = os.environ.get("GITHUB_TOKEN")
+    mode_override = os.environ.get("STANDUP_MODE", "auto")
+    ist_now = datetime.now(IST)
+    mode = resolve_mode(ist_now, mode_override)
+
+    issues = fetch_open_issues(repo, token)
+    payload = build_payload(repo, mode, ist_now, issues)
+
+    if args.dry_run:
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    webhook_url = os.environ.get("STANDUP_WEBHOOK_URL", "").strip()
+    if not webhook_url:
+        print("STANDUP_WEBHOOK_URL is not set; skipping post.", file=sys.stderr)
+        return 1
+
+    post_to_discord(webhook_url, payload)
+    print(f"Posted '{mode}' standup to Discord ({len(issues)} open issues checked).")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
