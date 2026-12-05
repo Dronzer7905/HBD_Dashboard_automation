@@ -13,6 +13,18 @@ import urllib.request
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
+# Lowercase GitHub username -> Discord numeric User ID
+GITHUB_TO_DISCORD: dict[str, str] = {
+    "bitsbybhargav": "1575176743411777558",
+    "pradeep752007": "1578350781235724320",
+    "soham-2056": "563296639260033034",
+    "rondaanusha1-art": "1578626060516458576",
+    "zubaidhoque-a11y": "1578427138632196109",
+    "chirags-1206": "1560214019586138146",
+    "dronzer7905": "1091065212125319269",
+    "honeybee-digital": "1091065212125319269",
+}
+
 MODE_CONFIG = {
     "morning": {
         "title": "Morning Check-In (9:00 AM IST)",
@@ -125,13 +137,22 @@ def build_payload(repo: str, mode: str, ist_now: datetime, issues: list[dict]) -
     by_user, unassigned = group_issues_by_assignee(issues)
 
     fields: list[dict] = []
+    pinged_ids: list[str] = []
     for login, user_issues in by_user.items():
         if len(fields) >= 24:
             break
+        discord_id = GITHUB_TO_DISCORD.get(login.lower())
+        issue_lines = format_issue_lines(user_issues)
+        if discord_id:
+            if discord_id not in pinged_ids:
+                pinged_ids.append(discord_id)
+            value = f"<@{discord_id}>\n{issue_lines}"
+        else:
+            value = issue_lines
         fields.append(
             {
                 "name": f"@{login} ({len(user_issues)} open)",
-                "value": format_issue_lines(user_issues),
+                "value": value[:1024],
                 "inline": False,
             }
         )
@@ -155,7 +176,8 @@ def build_payload(repo: str, mode: str, ist_now: datetime, issues: list[dict]) -
         )
 
     date_str = ist_now.strftime("%a, %d %b %Y")
-    return {
+    mentions_str = " ".join(f"<@{uid}>" for uid in pinged_ids)
+    payload: dict = {
         "username": "HBD Task Manager",
         "embeds": [
             {
@@ -169,6 +191,10 @@ def build_payload(repo: str, mode: str, ist_now: datetime, issues: list[dict]) -
             }
         ],
     }
+    if pinged_ids:
+        payload["content"] = f"{mentions_str} — please share your update on your assigned task(s) below:"
+        payload["allowed_mentions"] = {"users": pinged_ids}
+    return payload
 
 
 def post_to_discord(webhook_url: str, payload: dict) -> None:
