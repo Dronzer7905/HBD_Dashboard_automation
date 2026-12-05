@@ -2,10 +2,10 @@ name: Daily Discord Standup Reminder
 
 on:
   schedule:
-    # 9:00 AM IST = 03:30 UTC (Mon-Sat)
-    - cron: '30 3 * * 1-6'
-    # 2:00 PM IST = 08:30 UTC (Mon-Sat)
-    - cron: '30 8 * * 1-6'
+    # ~8:55 AM IST = 03:25 UTC (Mon-Sat, off-peak minute to avoid GitHub :30 cron drops)
+    - cron: '25 3 * * 1-6'
+    # ~1:55 PM IST = 08:25 UTC (Mon-Sat, off-peak minute to avoid GitHub :30 cron drops)
+    - cron: '25 8 * * 1-6'
   workflow_dispatch:
     inputs:
       mode:
