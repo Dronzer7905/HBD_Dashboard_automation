@@ -23,6 +23,7 @@ GITHUB_TO_DISCORD: dict[str, str] = {
     "chirags-1206": "1560214019586138146",
     "dronzer7905": "1091065212125319269",
     "honeybee-digital": "1091065212125319269",
+    "roopbanerjee": "324864783994060800",
 }
 
 MODE_CONFIG = {
