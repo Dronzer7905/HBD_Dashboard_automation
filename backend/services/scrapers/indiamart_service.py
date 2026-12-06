@@ -59,6 +59,13 @@ def sync_indiamart_categories(path_parts: List[str], db_session):
     """
     if not path_parts:
         return
+
+    # Reject empty or whitespace-only category segments
+    if any(not isinstance(part, str) or not part.strip() for part in path_parts):
+        logger.warning("IndiaMART category sync skipped: empty category path segment")
+        return
+
+    path_parts = [part.strip() for part in path_parts]
         
     # ── 1. Ingest into indiamart_mappings ──
     # Root (level=None, parent_id=None, path=None), L1 (level=1, parent=Root), L2 (level=2, parent=L1)
