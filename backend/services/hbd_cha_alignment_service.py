@@ -218,6 +218,13 @@ def detect_alignment_drift(hbd_nodes, cha_nodes, alignment_rows, sample_limit=25
         if row.get("alignment_status") == "matched" and row.get("cha_product_category_id") is not None
     }
 
+    # Index CHA nodes by normalized_path and normalized_leaf for O(1) lookup
+    cha_by_path = {}
+    cha_by_leaf = {}
+    for cha in cha_nodes.values():
+        cha_by_path.setdefault(cha["normalized_path"], []).append(cha)
+        cha_by_leaf.setdefault(cha["normalized_leaf"], []).append(cha)
+
     broken_targets = []
     for hbd_id, row in by_hbd_id.items():
         cha_id = row.get("cha_product_category_id")
@@ -236,21 +243,45 @@ def detect_alignment_drift(hbd_nodes, cha_nodes, alignment_rows, sample_limit=25
         if hbd_id in by_hbd_id and by_hbd_id[hbd_id].get("alignment_status") == "matched":
             continue
         unmapped_count += 1
-        suggestion = suggest_candidates(hbd_node, cha_nodes, approved_by_hbd_id, limit=3)
-        if suggestion["candidates"] and not suggestion["needs_review"]:
-            if len(auto_match_ready) < sample_limit:
-                auto_match_ready.append({
-                    "hbd_product_category_id": hbd_id,
-                    "marketplace_name": hbd_node.get("marketplace_name"),
-                    "hbd_category_path": hbd_node.get("effective_path"),
-                    "suggested": suggestion["candidates"][0],
-                })
-        elif suggestion["candidates"] and len(needs_review) < sample_limit:
+        if len(auto_match_ready) >= sample_limit and len(needs_review) >= sample_limit:
+            continue
+
+        norm_path = hbd_node["normalized_path"]
+        norm_leaf = hbd_node["normalized_leaf"]
+        parent_id = hbd_node.get("parent_id")
+        approved_parent_cha_id = approved_by_hbd_id.get(parent_id) if parent_id else None
+
+        exact = cha_by_path.get(norm_path, [])
+        leaf_pool = cha_by_leaf.get(norm_leaf, [])
+        narrowed = (
+            [c for c in leaf_pool if _is_descendant_or_self(c["id"], approved_parent_cha_id, cha_nodes)]
+            if approved_parent_cha_id is not None and not exact
+            else []
+        )
+
+        if exact:
+            cands = [{"cha_product_category_id": c["id"], "name": c["leaf_name"], "category_path": c["effective_path"], "score": 1.0, "match_reason": "full_path"} for c in exact[:3]]
+            ambiguous = len(exact) > 1
+        elif narrowed:
+            cands = [{"cha_product_category_id": c["id"], "name": c["leaf_name"], "category_path": c["effective_path"], "score": 0.95, "match_reason": "verified_parent_leaf"} for c in narrowed[:3]]
+            ambiguous = len(narrowed) > 1
+        else:
+            cands = [{"cha_product_category_id": c["id"], "name": c["leaf_name"], "category_path": c["effective_path"], "score": 0.75, "match_reason": "leaf_only"} for c in leaf_pool[:3]]
+            ambiguous = len(leaf_pool) > 1 or (len(leaf_pool) == 1 and not parent_id and ">" not in (hbd_node.get("effective_path") or ""))
+
+        if cands and not ambiguous and len(auto_match_ready) < sample_limit:
+            auto_match_ready.append({
+                "hbd_product_category_id": hbd_id,
+                "marketplace_name": hbd_node.get("marketplace_name"),
+                "hbd_category_path": hbd_node.get("effective_path"),
+                "suggested": cands[0],
+            })
+        elif cands and ambiguous and len(needs_review) < sample_limit:
             needs_review.append({
                 "hbd_product_category_id": hbd_id,
                 "marketplace_name": hbd_node.get("marketplace_name"),
                 "hbd_category_path": hbd_node.get("effective_path"),
-                "candidates": suggestion["candidates"],
+                "candidates": cands,
             })
 
     return {
