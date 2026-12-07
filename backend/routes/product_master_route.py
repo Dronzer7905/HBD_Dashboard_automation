@@ -106,12 +106,17 @@ def fetch_product_variants():
             "product_category_id", type=int
         ) or request.args.get("category_id", type=int)
         platform = (request.args.get("platform") or "").strip().lower()
+        multi_offer = request.args.get("multi_offer", "").strip().lower() in {"1", "true", "yes"}
 
         clauses = []
         params = {
             "limit": limit,
             "offset": (page - 1) * limit,
         }
+        if multi_offer:
+            clauses.append(
+                "(SELECT COUNT(*) FROM product_master_offer mo WHERE mo.master_id = m.master_id) > 1"
+            )
         if search:
             clauses.append(
                 "(LOWER(m.product_name) LIKE LOWER(:search) "
@@ -494,6 +499,50 @@ def backfill_product_master():
         db.session.rollback()
         logger.exception("Product Master backfill failed.")
         return jsonify({"error": "Product Master backfill failed."}), 500
+
+
+@product_master_bp.route("/stats", methods=["GET"], strict_slashes=False)
+def fetch_product_master_stats():
+    """Return high-level admin counts for Product Master v2."""
+    try:
+        if db.engine.dialect.name == "postgresql":
+            total_variants = db.session.execute(
+                text(
+                    "SELECT GREATEST(COALESCE(reltuples::bigint, 0), 0) "
+                    "FROM pg_class WHERE oid = 'public.product_identity_master'::regclass"
+                )
+            ).scalar() or 0
+        else:
+            total_variants = db.session.execute(
+                text("SELECT COUNT(*) FROM product_identity_master")
+            ).scalar() or 0
+
+        deduplicated_variants = db.session.execute(
+            text("SELECT COUNT(*) FROM product_identity_master WHERE identity_key IS NOT NULL")
+        ).scalar() or 0
+        pending_reviews = db.session.execute(
+            text("SELECT COUNT(*) FROM product_match_review WHERE status = 'PENDING'")
+        ).scalar() or 0
+        total_categories = db.session.execute(
+            text("SELECT COUNT(*) FROM product_category_master")
+        ).scalar() or 0
+        aligned_categories = 0
+        if _has_cha_alignment_table():
+            aligned_categories = db.session.execute(
+                text("SELECT COUNT(*) FROM hbd_cha_category_alignment WHERE alignment_status = 'matched'")
+            ).scalar() or 0
+
+        return jsonify({
+            "total_variants": int(total_variants),
+            "deduplicated_variants": int(deduplicated_variants),
+            "pending_reviews": int(pending_reviews),
+            "total_categories": int(total_categories),
+            "aligned_categories": int(aligned_categories),
+        }), 200
+    except Exception:
+        db.session.rollback()
+        logger.exception("Could not load Product Master stats.")
+        return jsonify({"error": "Could not load Product Master stats."}), 500
 
 
 @product_master_bp.route("/catalogue-sync/preview", methods=["GET"], strict_slashes=False)

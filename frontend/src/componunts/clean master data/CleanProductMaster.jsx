@@ -64,6 +64,8 @@ export default function CleanProductMaster() {
   const [search, setSearch] = useState("");
   const [platform, setPlatform] = useState("");
   const [category, setCategory] = useState("");
+  const [multiOfferOnly, setMultiOfferOnly] = useState(false);
+  const [stats, setStats] = useState(null);
   const [expanded, setExpanded] = useState(null);
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -83,6 +85,7 @@ export default function CleanProductMaster() {
           search,
           platform,
           product_category_id: category || undefined,
+          multi_offer: multiOfferOnly ? "1" : undefined,
         },
       });
       setRows(data.data || []);
@@ -93,7 +96,7 @@ export default function CleanProductMaster() {
     } finally {
       setLoading(false);
     }
-  }, [page, search, platform, category]);
+  }, [page, search, platform, category, multiOfferOnly]);
 
   const loadReviews = useCallback(async () => {
     try {
@@ -112,6 +115,10 @@ export default function CleanProductMaster() {
 
   useEffect(() => {
     loadReviews();
+    api
+      .get("/product-master/stats")
+      .then((res) => setStats(res.data || null))
+      .catch(() => {});
     Promise.allSettled([
       api.get("/product-master/categories"),
       api.get("/product-master/marketplaces"),
@@ -149,7 +156,7 @@ export default function CleanProductMaster() {
     setPage(1);
     setExpanded(null);
     setDetail(null);
-  }, [search, platform, category]);
+  }, [search, platform, category, multiOfferOnly]);
 
   const categoryPath = useMemo(
     () => new Map(categories.map((item) => [item.id, item.category_path || item.path])),
@@ -298,6 +305,36 @@ export default function CleanProductMaster() {
         </div>
       )}
 
+      {stats && (
+        <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
+          <div className="rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
+            <div className="text-xs text-gray-500">Total Master Products</div>
+            <div className="mt-1 text-xl font-bold text-gray-900">
+              {Number(stats.total_variants || 0).toLocaleString()}
+            </div>
+          </div>
+          <div className="rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
+            <div className="text-xs text-gray-500">Deduplicated (Multi-Offer)</div>
+            <div className="mt-1 text-xl font-bold text-blue-700">
+              {Number(stats.deduplicated_variants || 0).toLocaleString()}
+            </div>
+          </div>
+          <div className="rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
+            <div className="text-xs text-gray-500">Pending Reviews</div>
+            <div className="mt-1 text-xl font-bold text-amber-700">
+              {Number(stats.pending_reviews || 0).toLocaleString()}
+            </div>
+          </div>
+          <div className="rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
+            <div className="text-xs text-gray-500">CHA-Aligned Categories</div>
+            <div className="mt-1 text-xl font-bold text-green-700">
+              {Number(stats.aligned_categories || 0).toLocaleString()} /{" "}
+              {Number(stats.total_categories || 0).toLocaleString()}
+            </div>
+          </div>
+        </div>
+      )}
+
       {tab === "products" ? (
         <>
           <Card className="mb-4">
@@ -341,6 +378,14 @@ export default function CleanProductMaster() {
                   ))}
                 </select>
               </label>
+              <label className="flex items-center gap-2 rounded border border-gray-200 bg-gray-50 px-3 py-2 text-xs font-medium text-gray-700">
+                <input
+                  type="checkbox"
+                  checked={multiOfferOnly}
+                  onChange={(event) => setMultiOfferOnly(event.target.checked)}
+                />
+                Deduplicated (multi-offer) only
+              </label>
               <span className="ml-auto text-sm text-gray-500">
                 {total.toLocaleString()} products
               </span>
@@ -358,12 +403,12 @@ export default function CleanProductMaster() {
                   <thead className="bg-gray-100 text-xs uppercase text-gray-600">
                     <tr>
                       {[
-                        "Offers",
+                        "Sources",
                         "Representative product",
                         "Brand / variant",
-                        "HBD category",
-                        "Offer count",
-                        "Best offer",
+                        "HBD & CHA category",
+                        "Offers",
+                        "Price",
                         "Representative reason",
                       ].map((name) => (
                         <th key={name} className="px-4 py-3">
@@ -445,9 +490,19 @@ export default function CleanProductMaster() {
                             )}
                           </td>
                           <td className="px-4 py-3">{row.offer_count}</td>
-                          <td className="px-4 py-3">
-                            {field(row.representative_offer?.platform)}
+                          <td className="px-4 py-3 font-medium">
                             <div>{money(row.representative_offer?.price)}</div>
+                            {row.representative_offer?.list_price != null &&
+                              row.representative_offer?.price != null &&
+                              row.representative_offer.list_price >
+                                row.representative_offer.price && (
+                                <div className="text-xs text-gray-400 line-through">
+                                  {money(row.representative_offer.list_price)}
+                                </div>
+                              )}
+                            <div className="text-xs font-normal text-gray-500">
+                              via {field(row.representative_offer?.platform)}
+                            </div>
                           </td>
                           <td className="max-w-xs px-4 py-3 text-xs text-gray-600">
                             {field(row.representative_reason)}
@@ -466,7 +521,7 @@ export default function CleanProductMaster() {
                                       <tr className="text-xs uppercase text-gray-500">
                                         {[
                                           "Marketplace",
-                                          "Price",
+                                          "Source ID",
                                           "Availability",
                                           "Product URL",
                                           "Last seen",
@@ -489,8 +544,8 @@ export default function CleanProductMaster() {
                                           <td className="px-3 py-2">
                                             {offer.platform}
                                           </td>
-                                          <td className="px-3 py-2">
-                                            {money(offer.price)}
+                                          <td className="px-3 py-2 text-xs text-gray-500">
+                                            {field(offer.source_id)}
                                           </td>
                                           <td className="px-3 py-2">
                                             {field(offer.availability)}

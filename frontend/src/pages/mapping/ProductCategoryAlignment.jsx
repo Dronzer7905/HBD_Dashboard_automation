@@ -25,6 +25,9 @@ export default function ProductCategoryAlignment() {
   const [suggestions, setSuggestions] = useState([]);
   const [needsReview, setNeedsReview] = useState(false);
   const [conflict, setConflict] = useState(null);
+  const [syncStats, setSyncStats] = useState(null);
+  const [autoMapPreview, setAutoMapPreview] = useState(null);
+  const [autoMapping, setAutoMapping] = useState(false);
   const [offset, setOffset] = useState(0);
   const [hasNext, setHasNext] = useState(false);
   const [selectedHbd, setSelectedHbd] = useState(null);
@@ -97,9 +100,45 @@ export default function ProductCategoryAlignment() {
     }
   }
 
+  const loadSyncStats = () => {
+    api
+      .get("/hbd-cha-alignment/sync-check")
+      .then((res) => setSyncStats(res.data || null))
+      .catch(() => {});
+  };
+
   useEffect(() => {
     loadHbdCategories("", 0);
+    loadSyncStats();
   }, []);
+
+  async function runAutoMap(dryRun = true) {
+    setAutoMapping(true);
+    setError("");
+    setMessage("");
+    try {
+      const res = await api.post("/hbd-cha-alignment/auto-map", {
+        dry_run: dryRun,
+      });
+      if (dryRun) {
+        setAutoMapPreview(res.data || null);
+      } else {
+        setAutoMapPreview(null);
+        setMessage(
+          `Auto-mapped ${res.data?.applied_count || 0} unambiguous categories. Remaining unmapped: ${res.data?.remaining_unmapped ?? 0}.`
+        );
+        await loadHbdCategories(hbdSearch, offset, marketplaceFilter, statusFilter);
+        loadSyncStats();
+      }
+    } catch (err) {
+      setError(
+        err.response?.data?.error ||
+          "Could not run category auto-mapping."
+      );
+    } finally {
+      setAutoMapping(false);
+    }
+  }
 
   async function searchChaCategories() {
     if (!chaQuery.trim()) {
@@ -269,15 +308,83 @@ export default function ProductCategoryAlignment() {
 
   return (
     <div className="p-4 md:p-6 space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
-          Product Category Alignment
-        </h1>
-        <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
-          Manually align HBD marketplace categories with CityHangaround
-          product categories. HBD category records remain separate.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900 dark:text-white">
+            Product Category Alignment
+          </h1>
+          <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
+            Align HBD marketplace categories with CityHangaround product categories. Preview auto-matches or review ambiguous branches.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={autoMapping}
+            onClick={() => runAutoMap(true)}
+            className={`${buttonClass} border border-blue-600 text-blue-700 hover:bg-blue-50 dark:text-blue-300`}
+          >
+            {autoMapping ? "Checking..." : "Preview Auto-Map"}
+          </button>
+          {autoMapPreview && autoMapPreview.eligible_count > 0 && (
+            <button
+              type="button"
+              disabled={autoMapping}
+              onClick={() => runAutoMap(false)}
+              className={`${buttonClass} bg-green-600 text-white hover:bg-green-700`}
+            >
+              Apply Auto-Map ({autoMapPreview.eligible_count})
+            </button>
+          )}
+        </div>
       </div>
+
+      {syncStats && (
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <div className="rounded-lg border border-gray-200 bg-white p-3 shadow-sm dark:border-gray-700 dark:bg-gray-900">
+            <div className="text-xs text-gray-500">HBD Categories</div>
+            <div className="mt-1 text-xl font-bold text-gray-900 dark:text-white">
+              {Number(syncStats.total_hbd_categories || 0).toLocaleString()}
+            </div>
+          </div>
+          <div className="rounded-lg border border-gray-200 bg-white p-3 shadow-sm dark:border-gray-700 dark:bg-gray-900">
+            <div className="text-xs text-gray-500">CHA Target Categories</div>
+            <div className="mt-1 text-xl font-bold text-gray-900 dark:text-white">
+              {Number(syncStats.total_cha_categories || 0).toLocaleString()}
+            </div>
+          </div>
+          <div className="rounded-lg border border-gray-200 bg-white p-3 shadow-sm dark:border-gray-700 dark:bg-gray-900">
+            <div className="text-xs text-gray-500">Aligned (Matched)</div>
+            <div className="mt-1 text-xl font-bold text-green-700">
+              {Number(syncStats.matched_count || 0).toLocaleString()}
+            </div>
+          </div>
+          <div className="rounded-lg border border-gray-200 bg-white p-3 shadow-sm dark:border-gray-700 dark:bg-gray-900">
+            <div className="text-xs text-gray-500">Unmapped / Pending</div>
+            <div className="mt-1 text-xl font-bold text-amber-700">
+              {Number(syncStats.unmapped_count || 0).toLocaleString()}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {autoMapPreview && (
+        <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-200">
+          <strong>Auto-Map Preview (Dry Run):</strong>{" "}
+          {autoMapPreview.eligible_count} unambiguous categories ready to auto-map;{" "}
+          {autoMapPreview.needs_review_count} ambiguous branches require manual review.
+          {autoMapPreview.sample?.length > 0 && (
+            <ul className="mt-2 list-disc pl-5 text-xs space-y-0.5">
+              {autoMapPreview.sample.slice(0, 5).map((item) => (
+                <li key={item.hbd_product_category_id}>
+                  [{item.marketplace_name}] {item.hbd_category_path} →{" "}
+                  <strong>{item.suggested?.category_path}</strong> (#{item.suggested?.cha_product_category_id})
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       {error && (
         <div className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">

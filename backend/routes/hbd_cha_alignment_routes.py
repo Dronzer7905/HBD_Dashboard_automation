@@ -656,3 +656,141 @@ def check_alignment_sync_drift():
             "success": False,
             "error": "Failed to check category alignment drift",
         }), 500
+
+
+@hbd_cha_alignment_bp.route("/auto-map", methods=["POST"])
+@jwt_required()
+def auto_map_categories():
+    """Dry-run preview (default) or batch auto-map of unambiguous HBD->CHA categories."""
+    try:
+        data = request.get_json(silent=True) or {}
+        dry_run = bool(data.get("dry_run", True))
+        min_score = float(data.get("min_score", 0.95))
+        reviewer = str(data.get("reviewed_by") or "auto-mapper").strip()[:100]
+
+        hbd_nodes, _, _ = _load_hbd_tree_and_approvals()
+        cha_nodes, _ = build_and_validate_tree(_fetch_cha_rows())
+        alignment_rows = db.session.execute(
+            text("""
+                SELECT hbd_product_category_id, cha_product_category_id, alignment_status
+                FROM hbd_cha_category_alignment
+            """)
+        ).mappings().all()
+        drift = detect_alignment_drift(
+            hbd_nodes, cha_nodes, [dict(r) for r in alignment_rows], sample_limit=5000
+        )
+
+        eligible = [
+            item
+            for item in drift["auto_match_ready_sample"]
+            if float(item["suggested"]["score"]) >= min_score
+        ]
+
+        if dry_run:
+            return jsonify({
+                "success": True,
+                "dry_run": True,
+                "eligible_count": len(eligible),
+                "unmapped_count": drift["unmapped_count"],
+                "needs_review_count": len(drift["needs_review_sample"]),
+                "sample": eligible[:25],
+            }), 200
+
+        applied = 0
+        for item in eligible:
+            hbd_id = int(item["hbd_product_category_id"])
+            cha_id = int(item["suggested"]["cha_product_category_id"])
+            score = round(float(item["suggested"]["score"]) * 100.0, 2)
+            match_reason = item["suggested"]["match_reason"]
+
+            existing = db.session.execute(
+                text("SELECT id, cha_product_category_id FROM hbd_cha_category_alignment WHERE hbd_product_category_id = :hid"),
+                {"hid": hbd_id},
+            ).mappings().first()
+
+            if existing:
+                alignment_id = int(existing["id"])
+                old_cha = existing["cha_product_category_id"]
+                db.session.execute(
+                    text("""
+                        UPDATE hbd_cha_category_alignment
+                        SET cha_product_category_id = :cid,
+                            alignment_status = 'matched',
+                            match_type = 'auto',
+                            confidence_score = :score,
+                            reviewed_by = :reviewer,
+                            reviewed_at = CURRENT_TIMESTAMP,
+                            notes = :notes,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = :aid
+                    """),
+                    {
+                        "cid": cha_id,
+                        "score": score,
+                        "reviewer": reviewer,
+                        "notes": f"Auto-mapped ({match_reason})",
+                        "aid": alignment_id,
+                    },
+                )
+                action = "mapped" if old_cha is None else "remapped"
+            else:
+                alignment_id = db.session.execute(
+                    text("""
+                        INSERT INTO hbd_cha_category_alignment (
+                            hbd_product_category_id, cha_product_category_id,
+                            alignment_status, match_type, confidence_score,
+                            reviewed_by, reviewed_at, notes
+                        )
+                        VALUES (
+                            :hid, :cid, 'matched', 'auto', :score,
+                            :reviewer, CURRENT_TIMESTAMP, :notes
+                        )
+                        RETURNING id
+                    """),
+                    {
+                        "hid": hbd_id,
+                        "cid": cha_id,
+                        "score": score,
+                        "reviewer": reviewer,
+                        "notes": f"Auto-mapped ({match_reason})",
+                    },
+                ).scalar_one()
+                old_cha = None
+                action = "created"
+
+            db.session.execute(
+                text("""
+                    INSERT INTO hbd_cha_category_alignment_history (
+                        alignment_id, hbd_product_category_id, old_cha_category_id,
+                        new_cha_category_id, action, match_type, confidence_score,
+                        changed_by, notes
+                    )
+                    VALUES (:aid, :hid, :old_cid, :new_cid, :action, 'auto', :score, :reviewer, :notes)
+                """),
+                {
+                    "aid": alignment_id,
+                    "hid": hbd_id,
+                    "old_cid": old_cha,
+                    "new_cid": cha_id,
+                    "action": action,
+                    "score": score,
+                    "reviewer": reviewer,
+                    "notes": f"Auto-mapped ({match_reason})",
+                },
+            )
+            applied += 1
+
+        db.session.commit()
+        return jsonify({
+            "success": True,
+            "dry_run": False,
+            "applied_count": applied,
+            "remaining_unmapped": max(0, drift["unmapped_count"] - applied),
+        }), 200
+    except Exception:
+        db.session.rollback()
+        logger.exception("Failed to auto-map categories")
+        return jsonify({
+            "success": False,
+            "error": "Failed to auto-map categories",
+        }), 500

@@ -93,6 +93,17 @@ beforeEach(() => {
         data: { data: [review] },
       });
     }
+    if (path === "/product-master/stats") {
+      return Promise.resolve({
+        data: {
+          total_variants: 1,
+          deduplicated_variants: 1,
+          pending_reviews: 1,
+          total_categories: 1,
+          aligned_categories: 0,
+        },
+      });
+    }
     throw new Error(`Unexpected Product Master request: ${path}`);
   });
 });
