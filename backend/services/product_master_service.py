@@ -66,8 +66,8 @@ def _decimal(value):
     return format(result, "f")
 
 
-def _json_expression():
-    return "CAST(:value AS JSONB)" if db.engine.dialect.name == "postgresql" else ":value"
+def _json_expression(param="value"):
+    return f"CAST(:{param} AS JSONB)" if db.engine.dialect.name == "postgresql" else f":{param}"
 
 
 def _variant_payload(record):
@@ -225,7 +225,8 @@ def _queue_review(record, reason, candidates=None):
         [_candidate_summary(item) for item in (candidates or [])],
         default=str,
     )
-    json_expression = _json_expression()
+    source_expr = _json_expression("source_payload")
+    candidates_expr = _json_expression("candidates")
     existing = None
     if record.get("source_row_id") is not None:
         existing = db.session.execute(
@@ -249,8 +250,8 @@ def _queue_review(record, reason, candidates=None):
             text(
                 "UPDATE product_match_review SET source_id=:source_id, "
                 "source_row_id=:source_row_id, proposed_master_id=:proposed_master_id, "
-                "reason=:reason, source_payload=" + json_expression + ", candidates="
-                + json_expression + ", updated_at=CURRENT_TIMESTAMP "
+                "reason=:reason, source_payload=" + source_expr + ", candidates="
+                + candidates_expr + ", updated_at=CURRENT_TIMESTAMP "
                 "WHERE review_id=:review_id"
             ),
             {
@@ -258,7 +259,8 @@ def _queue_review(record, reason, candidates=None):
                 "source_row_id": record.get("source_row_id"),
                 "proposed_master_id": candidates[0]["master_id"] if candidates else None,
                 "reason": reason[:255],
-                "value": payload,
+                "source_payload": payload,
+                "candidates": candidate_payload,
                 "review_id": review_id,
             },
         )
@@ -276,7 +278,7 @@ def _queue_review(record, reason, candidates=None):
                  reason, source_payload, candidates, status)
             VALUES
                 (:platform, :source_id, :source_row_id, :proposed_master_id,
-                 :reason, {json_expression}, {json_expression}, 'PENDING')
+                 :reason, {source_expr}, {candidates_expr}, 'PENDING')
             ON CONFLICT DO NOTHING
             RETURNING review_id
             """
@@ -287,7 +289,8 @@ def _queue_review(record, reason, candidates=None):
             "source_row_id": record.get("source_row_id"),
             "proposed_master_id": candidates[0]["master_id"] if candidates else None,
             "reason": reason[:255],
-            "value": payload,
+            "source_payload": payload,
+            "candidates": candidate_payload,
         },
     ).scalar_one_or_none()
     if review_id is None:
@@ -313,8 +316,8 @@ def _queue_review(record, reason, candidates=None):
             text(
                 "UPDATE product_match_review SET source_id=:source_id, "
                 "source_row_id=:source_row_id, proposed_master_id=:proposed_master_id, "
-                "reason=:reason, source_payload=" + json_expression + ", candidates="
-                + json_expression + ", updated_at=CURRENT_TIMESTAMP "
+                "reason=:reason, source_payload=" + source_expr + ", candidates="
+                + candidates_expr + ", updated_at=CURRENT_TIMESTAMP "
                 "WHERE review_id=:review_id"
             ),
             {
@@ -322,7 +325,8 @@ def _queue_review(record, reason, candidates=None):
                 "source_row_id": record.get("source_row_id"),
                 "proposed_master_id": candidates[0]["master_id"] if candidates else None,
                 "reason": reason[:255],
-                "value": payload,
+                "source_payload": payload,
+                "candidates": candidate_payload,
                 "review_id": review_id,
             },
         )
