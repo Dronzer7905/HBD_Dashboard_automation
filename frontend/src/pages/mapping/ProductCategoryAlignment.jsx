@@ -19,6 +19,12 @@ export default function ProductCategoryAlignment() {
   const [categories, setCategories] = useState([]);
   const [hbdQuery, setHbdQuery] = useState("");
   const [hbdSearch, setHbdSearch] = useState("");
+  const [marketplaceFilter, setMarketplaceFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [marketplaces, setMarketplaces] = useState([]);
+  const [suggestions, setSuggestions] = useState([]);
+  const [needsReview, setNeedsReview] = useState(false);
+  const [conflict, setConflict] = useState(null);
   const [offset, setOffset] = useState(0);
   const [hasNext, setHasNext] = useState(false);
   const [selectedHbd, setSelectedHbd] = useState(null);
@@ -43,7 +49,12 @@ export default function ProductCategoryAlignment() {
 
   const PAGE_SIZE = 100;
 
-  async function loadHbdCategories(search = hbdSearch, pageOffset = 0) {
+  async function loadHbdCategories(
+    search = hbdSearch,
+    pageOffset = 0,
+    marketplace = marketplaceFilter,
+    statusVal = statusFilter
+  ) {
     setLoadingHbd(true);
     setError("");
     setMessage("");
@@ -52,6 +63,8 @@ export default function ProductCategoryAlignment() {
       const response = await api.get("/hbd-cha-alignment/categories", {
         params: {
           q: search || undefined,
+          marketplace: marketplace || undefined,
+          status: statusVal || undefined,
           limit: PAGE_SIZE,
           offset: pageOffset,
         },
@@ -59,6 +72,9 @@ export default function ProductCategoryAlignment() {
 
       const rows = response.data?.data || [];
       setCategories(rows);
+      if (Array.isArray(response.data?.marketplaces)) {
+        setMarketplaces(response.data.marketplaces);
+      }
       setHasNext(rows.length === PAGE_SIZE);
       setOffset(pageOffset);
 
@@ -146,6 +162,18 @@ export default function ProductCategoryAlignment() {
   setSelectedCha(null);
   setChaCategories([]);
   setChaQuery("");
+  setSuggestions([]);
+  setNeedsReview(false);
+  setConflict(null);
+  api
+    .get(`/hbd-cha-alignment/suggest/${category.id}`)
+    .then((res) => {
+      setSuggestions(res.data?.candidates || []);
+      setNeedsReview(Boolean(res.data?.needs_review));
+    })
+    .catch(() => {
+      setSuggestions([]);
+    });
 
   setStatus(category.alignment_status || "pending");
   setMatchType(category.match_type || "manual");
@@ -192,6 +220,7 @@ export default function ProductCategoryAlignment() {
     setSaving(true);
     setError("");
     setMessage("");
+    setConflict(null);
 
     try {
       const payload = {
@@ -214,9 +243,12 @@ export default function ProductCategoryAlignment() {
         response.data?.message || "Alignment saved successfully."
       );
 
-      await loadHbdCategories(hbdSearch, offset);
+      await loadHbdCategories(hbdSearch, offset, marketplaceFilter, statusFilter);
             await loadHistory(selectedHbd.id);
     } catch (err) {
+      if (err.response?.status === 409 && err.response?.data?.conflict) {
+        setConflict(err.response.data.conflict);
+      }
       setError(
         err.response?.data?.error ||
           err.response?.data?.message ||
@@ -232,7 +264,7 @@ export default function ProductCategoryAlignment() {
     setSelectedHbd(null);
     setSelectedCha(null);
     setChaCategories([]);
-    loadHbdCategories(hbdQuery.trim(), 0);
+    loadHbdCategories(hbdQuery.trim(), 0, marketplaceFilter, statusFilter);
   }
 
   return (
@@ -250,6 +282,12 @@ export default function ProductCategoryAlignment() {
       {error && (
         <div className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">
           {error}
+        </div>
+      )}
+
+      {conflict && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200">
+          <strong>Branch Conflict:</strong> {conflict.message}
         </div>
       )}
 
@@ -274,6 +312,41 @@ export default function ProductCategoryAlignment() {
             }}
             placeholder="Search category name or category path..."
           />
+          <select
+            className={`${inputClass} sm:w-48`}
+            value={marketplaceFilter}
+            onChange={(e) => {
+              const next = e.target.value;
+              setMarketplaceFilter(next);
+              loadHbdCategories(hbdSearch, 0, next, statusFilter);
+            }}
+            aria-label="Filter by marketplace"
+          >
+            <option value="">All Marketplaces</option>
+            {marketplaces.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
+          <select
+            className={`${inputClass} sm:w-44`}
+            value={statusFilter}
+            onChange={(e) => {
+              const next = e.target.value;
+              setStatusFilter(next);
+              loadHbdCategories(hbdSearch, 0, marketplaceFilter, next);
+            }}
+            aria-label="Filter by alignment status"
+          >
+            <option value="">All Statuses</option>
+            <option value="unmapped">Unmapped</option>
+            {STATUS_OPTIONS.map((opt) => (
+              <option key={opt} value={opt}>
+                {opt}
+              </option>
+            ))}
+          </select>
           <button
             className={`${buttonClass} bg-blue-600 text-white hover:bg-blue-700`}
             onClick={runHbdSearch}
@@ -395,6 +468,44 @@ export default function ProductCategoryAlignment() {
               <p>
                 <strong>Full Category Path:</strong>
               </p>
+
+              {suggestions.length > 0 && (
+                <div className="mt-3 rounded-lg border border-blue-200 bg-blue-50/70 p-3 dark:border-blue-800 dark:bg-blue-950/40">
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="text-xs font-semibold uppercase tracking-wide text-blue-800 dark:text-blue-300">
+                      Branch-Aware Suggestions
+                    </span>
+                    {needsReview && (
+                      <span className="rounded bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-900 dark:text-amber-200">
+                        Needs Review (Ambiguous Branch)
+                      </span>
+                    )}
+                  </div>
+                  <div className="space-y-1.5">
+                    {suggestions.map((cand) => (
+                      <button
+                        key={cand.cha_product_category_id}
+                        type="button"
+                        onClick={() =>
+                          selectExistingCha({
+                            id: cand.cha_product_category_id,
+                            name: cand.name,
+                            category_path: cand.category_path,
+                          })
+                        }
+                        className="flex w-full items-center justify-between rounded border border-blue-200 bg-white px-2.5 py-1.5 text-left text-xs hover:bg-blue-100 dark:border-blue-800 dark:bg-gray-900 dark:hover:bg-blue-900/50"
+                      >
+                        <span className="font-medium text-gray-900 dark:text-gray-100">
+                          {cand.category_path}
+                        </span>
+                        <span className="ml-2 shrink-0 text-blue-600 dark:text-blue-400">
+                          #{cand.cha_product_category_id} ({Math.round(cand.score * 100)}%)
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div className="rounded-lg bg-gray-100 p-3 break-words dark:bg-gray-800">
                 {selectedHbd.category_path || "No category path"}
               </div>
