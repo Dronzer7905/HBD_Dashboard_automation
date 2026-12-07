@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import api from "../../utils/Api";
 import CleanProductMaster from "./CleanProductMaster";
@@ -36,6 +36,10 @@ const review = {
   },
   candidates: [],
 };
+
+afterEach(() => {
+  cleanup();
+});
 
 beforeEach(() => {
   api.get.mockReset();
@@ -154,7 +158,7 @@ describe("deduplicated Product Master screen", () => {
     expect(
       await screen.findByText(/possible existing match for review #9/i),
     ).toBeTruthy();
-    expect(await screen.findByText(/candidate/)).toBeTruthy();
+    expect((await screen.findAllByText(/candidate/)).length).toBeGreaterThan(0);
     fireEvent.click(
       screen.getByRole("button", { name: "Link to #42" }),
     );

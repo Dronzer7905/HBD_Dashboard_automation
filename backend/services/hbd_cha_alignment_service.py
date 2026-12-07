@@ -87,14 +87,17 @@ def build_and_validate_tree(
                     "detail": f"stored='{stored_path}' vs computed='{computed_path}'",
                 }
             )
-        if level_key and node.get(level_key) is not None and int(node[level_key]) != depth:
-            issues.append(
-                {
-                    "id": node_id,
-                    "issue": "level_mismatch",
-                    "detail": f"stored_level={node[level_key]} vs computed_depth={depth}",
-                }
-            )
+        if level_key and node.get(level_key) is not None:
+            stored_level = int(node[level_key])
+            # Allow 0-indexed roots (e.g. IndiaMART category_level=0) alongside 1-indexed roots
+            if stored_level != depth and not (stored_level == 0 and depth == 1):
+                issues.append(
+                    {
+                        "id": node_id,
+                        "issue": "level_mismatch",
+                        "detail": f"stored_level={node[level_key]} vs computed_depth={depth}",
+                    }
+                )
         enriched = dict(node)
         enriched["computed_path"] = computed_path
         enriched["effective_path"] = stored_path or computed_path
@@ -203,4 +206,60 @@ def suggest_candidates(hbd_node, cha_nodes, approved_by_hbd_id, limit=5):
     return {
         "candidates": candidates,
         "needs_review": needs_review,
+    }
+
+
+def detect_alignment_drift(hbd_nodes, cha_nodes, alignment_rows, sample_limit=25):
+    """Compare HBD categories, CHA categories, and alignment rows without mutating DB."""
+    by_hbd_id = {int(row["hbd_product_category_id"]): dict(row) for row in alignment_rows}
+    approved_by_hbd_id = {
+        hbd_id: int(row["cha_product_category_id"])
+        for hbd_id, row in by_hbd_id.items()
+        if row.get("alignment_status") == "matched" and row.get("cha_product_category_id") is not None
+    }
+
+    broken_targets = []
+    for hbd_id, row in by_hbd_id.items():
+        cha_id = row.get("cha_product_category_id")
+        if row.get("alignment_status") == "matched" and cha_id is not None and int(cha_id) not in cha_nodes:
+            broken_targets.append({
+                "hbd_product_category_id": hbd_id,
+                "cha_product_category_id": int(cha_id),
+                "hbd_category_path": (hbd_nodes.get(hbd_id) or {}).get("effective_path", ""),
+                "issue": "missing_cha_target",
+            })
+
+    unmapped_count = 0
+    auto_match_ready = []
+    needs_review = []
+    for hbd_id, hbd_node in hbd_nodes.items():
+        if hbd_id in by_hbd_id and by_hbd_id[hbd_id].get("alignment_status") == "matched":
+            continue
+        unmapped_count += 1
+        suggestion = suggest_candidates(hbd_node, cha_nodes, approved_by_hbd_id, limit=3)
+        if suggestion["candidates"] and not suggestion["needs_review"]:
+            if len(auto_match_ready) < sample_limit:
+                auto_match_ready.append({
+                    "hbd_product_category_id": hbd_id,
+                    "marketplace_name": hbd_node.get("marketplace_name"),
+                    "hbd_category_path": hbd_node.get("effective_path"),
+                    "suggested": suggestion["candidates"][0],
+                })
+        elif suggestion["candidates"] and len(needs_review) < sample_limit:
+            needs_review.append({
+                "hbd_product_category_id": hbd_id,
+                "marketplace_name": hbd_node.get("marketplace_name"),
+                "hbd_category_path": hbd_node.get("effective_path"),
+                "candidates": suggestion["candidates"],
+            })
+
+    return {
+        "total_hbd_categories": len(hbd_nodes),
+        "total_cha_categories": len(cha_nodes),
+        "matched_count": len(approved_by_hbd_id),
+        "unmapped_count": unmapped_count,
+        "broken_target_count": len(broken_targets),
+        "broken_targets": broken_targets[:sample_limit],
+        "auto_match_ready_sample": auto_match_ready,
+        "needs_review_sample": needs_review,
     }

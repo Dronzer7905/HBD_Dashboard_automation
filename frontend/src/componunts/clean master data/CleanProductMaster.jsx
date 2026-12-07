@@ -420,12 +420,28 @@ export default function CleanProductMaster() {
                             </div>
                           </td>
                           <td className="px-4 py-3">
-                            {field(
-                              row.category_path ||
-                                categoryPath.get(row.product_category_id) ||
-                                (row.product_category_id
-                                  ? `Category #${row.product_category_id}`
-                                  : "Unassigned"),
+                            <div>
+                              {field(
+                                row.category_path ||
+                                  categoryPath.get(row.product_category_id) ||
+                                  (row.product_category_id
+                                    ? `Category #${row.product_category_id}`
+                                    : "Unassigned"),
+                              )}
+                            </div>
+                            {row.product_category_id && (
+                              <div className="mt-1 text-xs">
+                                {row.cha_alignment_status === "matched" &&
+                                row.cha_product_category_id ? (
+                                  <span className="inline-block rounded bg-green-50 px-1.5 py-0.5 text-green-700">
+                                    CHA #{row.cha_product_category_id}
+                                  </span>
+                                ) : (
+                                  <span className="inline-block rounded bg-amber-50 px-1.5 py-0.5 text-amber-700">
+                                    CHA {row.cha_alignment_status || "unmapped"}
+                                  </span>
+                                )}
+                              </div>
                             )}
                           </td>
                           <td className="px-4 py-3">{row.offer_count}</td>
@@ -681,6 +697,7 @@ export default function CleanProductMaster() {
                           <div className="min-w-64 space-y-3">
                             <Input
                               label="Brand"
+                              aria-label="Brand"
                               value={reviewDraft.brand}
                               onChange={(event) =>
                                 updateReviewDraft("brand", event.target.value)
@@ -688,6 +705,7 @@ export default function CleanProductMaster() {
                             />
                             <Input
                               label="Model"
+                              aria-label="Model"
                               value={reviewDraft.model}
                               onChange={(event) =>
                                 updateReviewDraft("model", event.target.value)
@@ -695,6 +713,7 @@ export default function CleanProductMaster() {
                             />
                             <Input
                               label="Size / quantity"
+                              aria-label="Size / quantity"
                               value={reviewDraft.size}
                               onChange={(event) =>
                                 updateReviewDraft("size", event.target.value)
@@ -702,6 +721,7 @@ export default function CleanProductMaster() {
                             />
                             <Input
                               label="Pack count"
+                              aria-label="Pack count"
                               value={reviewDraft.pack_count}
                               onChange={(event) =>
                                 updateReviewDraft(
@@ -712,6 +732,7 @@ export default function CleanProductMaster() {
                             />
                             <Input
                               label="Color"
+                              aria-label="Color"
                               value={reviewDraft.color}
                               onChange={(event) =>
                                 updateReviewDraft("color", event.target.value)
@@ -719,6 +740,7 @@ export default function CleanProductMaster() {
                             />
                             <Input
                               label="Barcode"
+                              aria-label="Barcode"
                               value={reviewDraft.barcode}
                               onChange={(event) =>
                                 updateReviewDraft("barcode", event.target.value)

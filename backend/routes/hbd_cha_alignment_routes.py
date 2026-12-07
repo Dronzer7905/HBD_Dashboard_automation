@@ -10,6 +10,7 @@ from extensions import db
 from services.hbd_cha_alignment_service import (
     build_and_validate_tree,
     check_parent_branch_conflict,
+    detect_alignment_drift,
     suggest_candidates,
 )
 
@@ -90,6 +91,16 @@ def _fetch_cha_rows(search="", limit=None):
                 ]
         finally:
             connection.close()
+
+    if db.engine.dialect.name == "postgresql":
+        has_ref_cha = db.session.execute(
+            text("SELECT to_regclass('ref_cha.page_product_categories') IS NOT NULL")
+        ).scalar()
+        if has_ref_cha:
+            rows = db.session.execute(
+                text("SELECT id, parent_id, name, slug FROM ref_cha.page_product_categories ORDER BY id")
+            ).mappings().all()
+            return [dict(row) for row in rows]
 
     rows = db.session.execute(
         text("SELECT id, parent_id, name, slug FROM page_product_categories ORDER BY id")
@@ -614,4 +625,34 @@ def get_category_alignment_history(hbd_product_category_id):
         return jsonify({
             "success": False,
             "error": "Failed to fetch category alignment history"
+        }), 500
+
+
+@hbd_cha_alignment_bp.route("/sync-check", methods=["GET"])
+def check_alignment_sync_drift():
+    """Read-only drift check comparing HBD categories, CHA categories, and alignments."""
+    try:
+        hbd_nodes, hbd_issues, _ = _load_hbd_tree_and_approvals()
+        cha_nodes, cha_issues = build_and_validate_tree(_fetch_cha_rows())
+        alignment_rows = db.session.execute(
+            text("""
+                SELECT hbd_product_category_id, cha_product_category_id, alignment_status
+                FROM hbd_cha_category_alignment
+            """)
+        ).mappings().all()
+        drift = detect_alignment_drift(hbd_nodes, cha_nodes, [dict(r) for r in alignment_rows])
+        return jsonify({
+            "success": True,
+            "dry_run": True,
+            "cha_source": "CHA_URL" if os.getenv("CHA_URL") else "ref_cha.page_product_categories",
+            "hbd_issue_count": len(hbd_issues),
+            "cha_issue_count": len(cha_issues),
+            **drift,
+        }), 200
+    except Exception:
+        db.session.rollback()
+        logger.exception("Failed to run alignment sync-check")
+        return jsonify({
+            "success": False,
+            "error": "Failed to check category alignment drift",
         }), 500
