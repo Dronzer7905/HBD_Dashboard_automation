@@ -84,8 +84,16 @@ def resolve_mode(ist_now: datetime, override: str | None) -> str:
     return "afternoon"
 
 
+def is_queued_issue(issue: dict) -> bool:
+    """Return True if an issue is labeled 'queued' (future sub-module)."""
+    return any(
+        (lbl.get("name") or "").strip().lower() == "queued"
+        for lbl in (issue.get("labels") or [])
+    )
+
+
 def fetch_open_issues(repo: str, token: str | None) -> list[dict]:
-    """Fetch open non-PR issues from GitHub REST API."""
+    """Fetch open active (non-PR, non-queued) issues from GitHub REST API."""
     url = f"https://api.github.com/repos/{repo}/issues?state=open&per_page=100"
     headers = {
         "Accept": "application/vnd.github+json",
@@ -97,7 +105,11 @@ def fetch_open_issues(repo: str, token: str | None) -> list[dict]:
     req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=20) as resp:
         items = json.loads(resp.read().decode("utf-8"))
-    return [item for item in items if "pull_request" not in item]
+    return [
+        item
+        for item in items
+        if "pull_request" not in item and not is_queued_issue(item)
+    ]
 
 
 def group_issues_by_assignee(issues: list[dict]) -> tuple[dict[str, list[dict]], list[dict]]:
@@ -187,7 +199,7 @@ def build_payload(repo: str, mode: str, ist_now: datetime, issues: list[dict]) -
                 "color": cfg["color"],
                 "fields": fields,
                 "footer": {
-                    "text": f"{repo} • Open assigned issues synced from GitHub"
+                    "text": f"{repo} • Active assigned modules synced from GitHub"
                 },
             }
         ],
