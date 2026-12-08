@@ -20,6 +20,7 @@ from services.product_catalogue_sync_service import (
 class ProductCatalogueSyncTests(unittest.TestCase):
     def setUp(self):
         self.db_fd, self.db_path = tempfile.mkstemp(suffix=".db")
+        os.environ.pop("CHA_URL", None)
         self.app = Flask(__name__)
         self.app.config["SQLALCHEMY_DATABASE_URI"] = f"sqlite:///{self.db_path}"
         self.app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False

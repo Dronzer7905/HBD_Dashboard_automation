@@ -1,5 +1,8 @@
 import json
 import logging
+import os
+
+import psycopg2
 
 from flask import Blueprint, jsonify, request
 from flask_jwt_extended import jwt_required
@@ -552,17 +555,30 @@ def fetch_product_master_stats():
 def get_catalogue_sync_status():
     """Return processed, locked, and pending counts for Product Master <-> product_catalogue sync."""
     try:
+        cha_url = os.getenv("CHA_URL")
+        if cha_url:
+            conn = psycopg2.connect(cha_url, connect_timeout=8)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT COUNT(*) FROM public.product_catalogue")
+                    total_cha = cur.fetchone()[0] or 0
+            finally:
+                conn.close()
+        elif db.engine.dialect.name == "postgresql":
+            total_cha = db.session.execute(
+                text(
+                    "SELECT GREATEST(COALESCE(reltuples::bigint, 0), 0) "
+                    "FROM pg_class WHERE oid = 'public.product_catalogue'::regclass"
+                )
+            ).scalar() or 0
+        else:
+            total_cha = db.session.execute(text("SELECT COUNT(*) FROM product_catalogue")).scalar() or 0
+
         if db.engine.dialect.name == "postgresql":
             total_masters = db.session.execute(
                 text(
                     "SELECT GREATEST(COALESCE(reltuples::bigint, 0), 0) "
                     "FROM pg_class WHERE oid = 'public.product_identity_master'::regclass"
-                )
-            ).scalar() or 0
-            total_cha = db.session.execute(
-                text(
-                    "SELECT GREATEST(COALESCE(reltuples::bigint, 0), 0) "
-                    "FROM pg_class WHERE oid = 'public.product_catalogue'::regclass"
                 )
             ).scalar() or 0
             has_synced = db.session.execute(
@@ -571,7 +587,6 @@ def get_catalogue_sync_status():
             synced_table = "gold_mart.synced_products" if has_synced else None
         else:
             total_masters = db.session.execute(text("SELECT COUNT(*) FROM product_identity_master")).scalar() or 0
-            total_cha = db.session.execute(text("SELECT COUNT(*) FROM product_catalogue")).scalar() or 0
             has_synced = db.session.execute(
                 text("SELECT 1 FROM sqlite_master WHERE type='table' AND name='synced_products'")
             ).scalar()

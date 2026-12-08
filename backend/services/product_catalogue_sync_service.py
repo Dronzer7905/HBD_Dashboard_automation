@@ -2,14 +2,27 @@
 
 Both outbound and inbound operations default to dry_run=True and small batches
 (limit=50) so nothing is written without explicit operator approval.
+When CHA_URL is configured, product_catalogue reads/writes target the live
+CityHangaround PostgreSQL database while tracking tables stay in testpostgrey.
 """
 
 import hashlib
+import os
 import re
+
+import psycopg2
+from psycopg2.extras import RealDictCursor
 from sqlalchemy import text
 
 from extensions import db
 from services.product_master_service import accept_offer
+
+
+def _get_cha_conn():
+    cha_url = os.getenv("CHA_URL")
+    if not cha_url:
+        return None
+    return psycopg2.connect(cha_url, connect_timeout=10)
 
 
 def _slugify(value, master_id):
@@ -31,9 +44,15 @@ def _compute_product_checksum(row):
     return hashlib.md5("||".join(parts).encode("utf-8")).hexdigest()
 
 
-def _cha_category_exists(cha_category_id):
+def _cha_category_exists(cha_category_id, cha_cur=None):
     if cha_category_id is None:
         return False
+    if cha_cur is not None:
+        cha_cur.execute(
+            "SELECT 1 FROM public.page_product_categories WHERE id = %s",
+            (int(cha_category_id),),
+        )
+        return bool(cha_cur.fetchone())
     if db.engine.dialect.name == "postgresql":
         has_ref = db.session.execute(
             text("SELECT to_regclass('ref_cha.page_product_categories') IS NOT NULL")
@@ -133,9 +152,37 @@ def _ensure_sync_tracking_table():
         )
 
 
-def _find_existing_catalogue_id(item):
+def _find_existing_catalogue_id(item, cha_cur=None):
     """Match an existing product_catalogue row by legacy slug or normalized name+brand."""
     source_row_id = item.get("source_row_id")
+    title = item.get("resolved_title") or ""
+    brand = str(item.get("brand") or "").strip()
+
+    if cha_cur is not None:
+        if source_row_id is not None:
+            cha_cur.execute(
+                "SELECT id FROM public.product_catalogue WHERE slug = %s LIMIT 1",
+                (str(source_row_id),),
+            )
+            row = cha_cur.fetchone()
+            if row:
+                return int(row["id"] if isinstance(row, dict) else row[0])
+        if title:
+            cha_cur.execute(
+                """
+                SELECT id FROM public.product_catalogue
+                WHERE LOWER(name) = LOWER(%s)
+                  AND (%s = '' OR LOWER(COALESCE(brand, '')) = LOWER(%s))
+                ORDER BY id
+                LIMIT 1
+                """,
+                (title, brand, brand),
+            )
+            row = cha_cur.fetchone()
+            if row:
+                return int(row["id"] if isinstance(row, dict) else row[0])
+        return None
+
     if source_row_id is not None:
         by_slug = db.session.execute(
             text("SELECT id FROM product_catalogue WHERE slug = :slug LIMIT 1"),
@@ -144,8 +191,6 @@ def _find_existing_catalogue_id(item):
         if by_slug is not None:
             return int(by_slug)
 
-    title = item.get("resolved_title") or ""
-    brand = str(item.get("brand") or "").strip()
     if title:
         by_name = db.session.execute(
             text(
@@ -187,193 +232,266 @@ def sync_product_master_to_catalogue(limit=50, offset=0, dry_run=True):
         {"limit": limit, "offset": offset},
     ).mappings().all()
 
-    ready = []
-    blocked = []
-    for row in rows:
-        item = dict(row)
-        title = (item.get("title") or item.get("product_name") or "").strip()
-        image_url = (item.get("image_url") or "").strip()
-        cha_cat_id = item.get("cha_product_category_id")
-        status = item.get("alignment_status")
+    cha_conn = _get_cha_conn()
+    cha_cur = cha_conn.cursor(cursor_factory=RealDictCursor) if cha_conn else None
 
-        reason = None
-        if status != "matched" or cha_cat_id is None:
-            reason = "category_not_aligned"
-        elif not _cha_category_exists(cha_cat_id):
-            reason = "cha_category_missing"
-        elif not title:
-            reason = "missing_title"
-        elif not image_url:
-            reason = "missing_image"
-        elif item.get("price") is None:
-            reason = "missing_price"
+    try:
+        ready = []
+        blocked = []
+        for row in rows:
+            item = dict(row)
+            title = (item.get("title") or item.get("product_name") or "").strip()
+            image_url = (item.get("image_url") or "").strip()
+            cha_cat_id = item.get("cha_product_category_id")
+            status = item.get("alignment_status")
 
-        if reason:
-            blocked.append(
-                {
-                    "master_id": int(item["master_id"]),
-                    "product_category_id": item.get("product_category_id"),
-                    "cha_product_category_id": cha_cat_id,
-                    "reason": reason,
-                }
+            reason = None
+            if status != "matched" or cha_cat_id is None:
+                reason = "category_not_aligned"
+            elif not _cha_category_exists(cha_cat_id, cha_cur=cha_cur):
+                reason = "cha_category_missing"
+            elif not title:
+                reason = "missing_title"
+            elif not image_url:
+                reason = "missing_image"
+            elif item.get("price") is None:
+                reason = "missing_price"
+
+            if reason:
+                blocked.append(
+                    {
+                        "master_id": int(item["master_id"]),
+                        "product_category_id": item.get("product_category_id"),
+                        "cha_product_category_id": cha_cat_id,
+                        "reason": reason,
+                    }
+                )
+                continue
+
+            item["resolved_title"] = title[:255]
+            item["resolved_image"] = image_url
+            item["resolved_mrp"] = item.get("list_price") if item.get("list_price") is not None else item["price"]
+            item["resolved_offer_price"] = item["price"]
+            item["status"] = "Active"
+            item["checksum"] = _compute_product_checksum(item)
+            ready.append(item)
+
+        if dry_run:
+            return {
+                "dry_run": True,
+                "target": "CHA_URL" if cha_conn else "local_db",
+                "batch_limit": limit,
+                "scanned": len(rows),
+                "ready_count": len(ready),
+                "blocked_count": len(blocked),
+                "ready_sample": [
+                    {
+                        "master_id": r["master_id"],
+                        "title": r["resolved_title"],
+                        "cha_product_category_id": int(r["cha_product_category_id"]),
+                        "offer_price": float(r["resolved_offer_price"]),
+                    }
+                    for r in ready[:10]
+                ],
+                "blocked_sample": blocked[:20],
+            }
+
+        _ensure_sync_tracking_table()
+        tracking_table, _ = _tracking_tables()
+        synced_count = 0
+        updated_existing_count = 0
+        skipped_locked = 0
+
+        for item in ready:
+            master_id = int(item["master_id"])
+            existing_track = db.session.execute(
+                text(
+                    f"SELECT catalogue_id, detail_checksum, is_manually_edited "
+                    f"FROM {tracking_table} WHERE master_id = :mid"
+                ),
+                {"mid": master_id},
+            ).mappings().first()
+
+            if existing_track and existing_track["is_manually_edited"]:
+                skipped_locked += 1
+                continue
+            if existing_track and existing_track["detail_checksum"] == item["checksum"]:
+                continue
+
+            catalogue_id = (
+                int(existing_track["catalogue_id"])
+                if existing_track and existing_track["catalogue_id"]
+                else _find_existing_catalogue_id(item, cha_cur=cha_cur)
             )
-            continue
 
-        item["resolved_title"] = title[:255]
-        item["resolved_image"] = image_url
-        item["resolved_mrp"] = item.get("list_price") if item.get("list_price") is not None else item["price"]
-        item["resolved_offer_price"] = item["price"]
-        item["status"] = "Active"
-        item["checksum"] = _compute_product_checksum(item)
-        ready.append(item)
+            if cha_cur is not None:
+                if catalogue_id is not None:
+                    cha_cur.execute(
+                        """
+                        UPDATE public.product_catalogue
+                        SET name = %s,
+                            category_id = %s,
+                            brand = COALESCE(%s, brand),
+                            thumbnail_image = %s,
+                            mrp = %s,
+                            offer_price = %s,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = %s
+                        """,
+                        (
+                            item["resolved_title"],
+                            int(item["cha_product_category_id"]),
+                            item.get("brand"),
+                            item["resolved_image"],
+                            item["resolved_mrp"],
+                            item["resolved_offer_price"],
+                            catalogue_id,
+                        ),
+                    )
+                    updated_existing_count += 1
+                else:
+                    slug = _slugify(item["resolved_title"], master_id)
+                    cha_cur.execute(
+                        """
+                        INSERT INTO public.product_catalogue
+                            (type, name, slug, category_id, brand, thumbnail_image,
+                             mrp, offer_price, status, created_at, updated_at)
+                        VALUES
+                            ('Product', %s, %s, %s, %s, %s, %s, %s, 'Active',
+                             CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                        ON CONFLICT (slug) DO UPDATE SET
+                            name = EXCLUDED.name,
+                            category_id = EXCLUDED.category_id,
+                            brand = COALESCE(EXCLUDED.brand, public.product_catalogue.brand),
+                            thumbnail_image = EXCLUDED.thumbnail_image,
+                            mrp = EXCLUDED.mrp,
+                            offer_price = EXCLUDED.offer_price,
+                            updated_at = CURRENT_TIMESTAMP
+                        RETURNING id
+                        """,
+                        (
+                            item["resolved_title"],
+                            slug,
+                            int(item["cha_product_category_id"]),
+                            item.get("brand"),
+                            item["resolved_image"],
+                            item["resolved_mrp"],
+                            item["resolved_offer_price"],
+                        ),
+                    )
+                    catalogue_id = int(cha_cur.fetchone()["id"])
+            else:
+                if catalogue_id is not None:
+                    db.session.execute(
+                        text(
+                            """
+                            UPDATE product_catalogue
+                            SET name = :name,
+                                category_id = :category_id,
+                                brand = COALESCE(:brand, brand),
+                                thumbnail_image = :thumbnail_image,
+                                mrp = :mrp,
+                                offer_price = :offer_price,
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE id = :catalogue_id
+                            """
+                        ),
+                        {
+                            "name": item["resolved_title"],
+                            "category_id": int(item["cha_product_category_id"]),
+                            "brand": item.get("brand"),
+                            "thumbnail_image": item["resolved_image"],
+                            "mrp": item["resolved_mrp"],
+                            "offer_price": item["resolved_offer_price"],
+                            "catalogue_id": catalogue_id,
+                        },
+                    )
+                    updated_existing_count += 1
+                else:
+                    slug = _slugify(item["resolved_title"], master_id)
+                    catalogue_id = db.session.execute(
+                        text(
+                            """
+                            INSERT INTO product_catalogue
+                                (type, name, slug, category_id, brand, thumbnail_image,
+                                 mrp, offer_price, status, created_at, updated_at)
+                            VALUES
+                                ('Product', :name, :slug, :category_id, :brand, :thumbnail_image,
+                                 :mrp, :offer_price, 'Active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                            RETURNING id
+                            """
+                        ),
+                        {
+                            "name": item["resolved_title"],
+                            "slug": slug,
+                            "category_id": int(item["cha_product_category_id"]),
+                            "brand": item.get("brand"),
+                            "thumbnail_image": item["resolved_image"],
+                            "mrp": item["resolved_mrp"],
+                            "offer_price": item["resolved_offer_price"],
+                        },
+                    ).scalar_one()
 
-    if dry_run:
+            if existing_track:
+                db.session.execute(
+                    text(
+                        f"""
+                        UPDATE {tracking_table}
+                        SET catalogue_id = :cat_id,
+                            cha_category_id = :cid,
+                            detail_checksum = :checksum,
+                            last_synced_at = CURRENT_TIMESTAMP
+                        WHERE master_id = :mid
+                        """
+                    ),
+                    {
+                        "cat_id": int(catalogue_id),
+                        "cid": int(item["cha_product_category_id"]),
+                        "checksum": item["checksum"],
+                        "mid": master_id,
+                    },
+                )
+            else:
+                db.session.execute(
+                    text(
+                        f"""
+                        INSERT INTO {tracking_table}
+                            (master_id, catalogue_id, cha_category_id, status, detail_checksum)
+                        VALUES
+                            (:mid, :cat_id, :cid, 'Active', :checksum)
+                        """
+                    ),
+                    {
+                        "mid": master_id,
+                        "cat_id": int(catalogue_id),
+                        "cid": int(item["cha_product_category_id"]),
+                        "checksum": item["checksum"],
+                    },
+                )
+            synced_count += 1
+
+        if cha_conn is not None:
+            cha_conn.commit()
+        db.session.commit()
         return {
-            "dry_run": True,
+            "dry_run": False,
+            "target": "CHA_URL" if cha_conn else "local_db",
             "batch_limit": limit,
             "scanned": len(rows),
             "ready_count": len(ready),
+            "synced_count": synced_count,
+            "updated_existing_count": updated_existing_count,
+            "skipped_locked": skipped_locked,
             "blocked_count": len(blocked),
-            "ready_sample": [
-                {
-                    "master_id": r["master_id"],
-                    "title": r["resolved_title"],
-                    "cha_product_category_id": int(r["cha_product_category_id"]),
-                    "offer_price": float(r["resolved_offer_price"]),
-                }
-                for r in ready[:10]
-            ],
-            "blocked_sample": blocked[:20],
         }
-
-    _ensure_sync_tracking_table()
-    tracking_table, _ = _tracking_tables()
-    synced_count = 0
-    updated_existing_count = 0
-    skipped_locked = 0
-
-    for item in ready:
-        master_id = int(item["master_id"])
-        existing_track = db.session.execute(
-            text(
-                f"SELECT catalogue_id, detail_checksum, is_manually_edited "
-                f"FROM {tracking_table} WHERE master_id = :mid"
-            ),
-            {"mid": master_id},
-        ).mappings().first()
-
-        if existing_track and existing_track["is_manually_edited"]:
-            skipped_locked += 1
-            continue
-        if existing_track and existing_track["detail_checksum"] == item["checksum"]:
-            continue
-
-        catalogue_id = (
-            int(existing_track["catalogue_id"])
-            if existing_track and existing_track["catalogue_id"]
-            else _find_existing_catalogue_id(item)
-        )
-
-        if catalogue_id is not None:
-            db.session.execute(
-                text(
-                    """
-                    UPDATE product_catalogue
-                    SET name = :name,
-                        category_id = :category_id,
-                        brand = COALESCE(:brand, brand),
-                        thumbnail_image = :thumbnail_image,
-                        mrp = :mrp,
-                        offer_price = :offer_price,
-                        updated_at = CURRENT_TIMESTAMP
-                    WHERE id = :catalogue_id
-                    """
-                ),
-                {
-                    "name": item["resolved_title"],
-                    "category_id": int(item["cha_product_category_id"]),
-                    "brand": item.get("brand"),
-                    "thumbnail_image": item["resolved_image"],
-                    "mrp": item["resolved_mrp"],
-                    "offer_price": item["resolved_offer_price"],
-                    "catalogue_id": catalogue_id,
-                },
-            )
-            updated_existing_count += 1
-        else:
-            slug = _slugify(item["resolved_title"], master_id)
-            catalogue_id = db.session.execute(
-                text(
-                    """
-                    INSERT INTO product_catalogue
-                        (type, name, slug, category_id, brand, thumbnail_image,
-                         mrp, offer_price, status, created_at, updated_at)
-                    VALUES
-                        ('Product', :name, :slug, :category_id, :brand, :thumbnail_image,
-                         :mrp, :offer_price, 'Active', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                    RETURNING id
-                    """
-                ),
-                {
-                    "name": item["resolved_title"],
-                    "slug": slug,
-                    "category_id": int(item["cha_product_category_id"]),
-                    "brand": item.get("brand"),
-                    "thumbnail_image": item["resolved_image"],
-                    "mrp": item["resolved_mrp"],
-                    "offer_price": item["resolved_offer_price"],
-                },
-            ).scalar_one()
-
-        if existing_track:
-            db.session.execute(
-                text(
-                    f"""
-                    UPDATE {tracking_table}
-                    SET catalogue_id = :cat_id,
-                        cha_category_id = :cid,
-                        detail_checksum = :checksum,
-                        last_synced_at = CURRENT_TIMESTAMP
-                    WHERE master_id = :mid
-                    """
-                ),
-                {
-                    "cat_id": int(catalogue_id),
-                    "cid": int(item["cha_product_category_id"]),
-                    "checksum": item["checksum"],
-                    "mid": master_id,
-                },
-            )
-        else:
-            db.session.execute(
-                text(
-                    f"""
-                    INSERT INTO {tracking_table}
-                        (master_id, catalogue_id, cha_category_id, status, detail_checksum)
-                    VALUES
-                        (:mid, :cat_id, :cid, 'Active', :checksum)
-                    """
-                ),
-                {
-                    "mid": master_id,
-                    "cat_id": int(catalogue_id),
-                    "cid": int(item["cha_product_category_id"]),
-                    "checksum": item["checksum"],
-                },
-            )
-        synced_count += 1
-
-    db.session.commit()
-    return {
-        "dry_run": False,
-        "batch_limit": limit,
-        "scanned": len(rows),
-        "ready_count": len(ready),
-        "synced_count": synced_count,
-        "updated_existing_count": updated_existing_count,
-        "skipped_locked": skipped_locked,
-        "blocked_count": len(blocked),
-    }
+    except Exception:
+        if cha_conn is not None:
+            cha_conn.rollback()
+        db.session.rollback()
+        raise
+    finally:
+        if cha_conn is not None:
+            cha_conn.close()
 
 
 def _reverse_map_cha_category(cha_category_id):
@@ -402,7 +520,6 @@ def capture_cha_catalogue_changes(limit=50, offset=0, dry_run=True):
     offset = max(0, int(offset))
     tracking_table, audit_table = _tracking_tables()
 
-    has_tracking = False
     if db.engine.dialect.name == "postgresql":
         has_tracking = bool(
             db.session.execute(
@@ -416,18 +533,37 @@ def capture_cha_catalogue_changes(limit=50, offset=0, dry_run=True):
             ).scalar()
         )
 
-    rows = db.session.execute(
-        text(
-            """
-            SELECT id, page_id, type, name, slug, category_id, brand,
-                   thumbnail_image, mrp, offer_price, status, updated_at
-            FROM product_catalogue
-            ORDER BY id DESC
-            LIMIT :limit OFFSET :offset
-            """
-        ),
-        {"limit": limit, "offset": offset},
-    ).mappings().all()
+    cha_conn = _get_cha_conn()
+    try:
+        if cha_conn is not None:
+            with cha_conn.cursor(cursor_factory=RealDictCursor) as cha_cur:
+                cha_cur.execute(
+                    """
+                    SELECT id, page_id, type, name, slug, category_id, brand,
+                           thumbnail_image, mrp, offer_price, status, updated_at
+                    FROM public.product_catalogue
+                    ORDER BY id DESC
+                    LIMIT %s OFFSET %s
+                    """,
+                    (limit, offset),
+                )
+                rows = cha_cur.fetchall()
+        else:
+            rows = db.session.execute(
+                text(
+                    """
+                    SELECT id, page_id, type, name, slug, category_id, brand,
+                           thumbnail_image, mrp, offer_price, status, updated_at
+                    FROM product_catalogue
+                    ORDER BY id DESC
+                    LIMIT :limit OFFSET :offset
+                    """
+                ),
+                {"limit": limit, "offset": offset},
+            ).mappings().all()
+    finally:
+        if cha_conn is not None:
+            cha_conn.close()
 
     new_products = []
     modified_products = []
@@ -473,6 +609,7 @@ def capture_cha_catalogue_changes(limit=50, offset=0, dry_run=True):
     if dry_run:
         return {
             "dry_run": True,
+            "source": "CHA_URL" if os.getenv("CHA_URL") else "local_db",
             "batch_limit": limit,
             "scanned": len(rows),
             "new_count": len(new_products),
@@ -576,6 +713,7 @@ def capture_cha_catalogue_changes(limit=50, offset=0, dry_run=True):
     db.session.commit()
     return {
         "dry_run": False,
+        "source": "CHA_URL" if os.getenv("CHA_URL") else "local_db",
         "batch_limit": limit,
         "scanned": len(rows),
         "captured_count": captured_count,
