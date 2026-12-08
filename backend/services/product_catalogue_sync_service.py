@@ -25,6 +25,29 @@ def _get_cha_conn():
     return psycopg2.connect(cha_url, connect_timeout=10)
 
 
+def _resolve_cha_page_id(cha_cur=None):
+    """Resolve the default CityHangaround page_id (under cityhangaround@gmail.com) for inserts."""
+    env_page_id = os.getenv("CHA_DEFAULT_PAGE_ID")
+    if env_page_id and str(env_page_id).strip().isdigit():
+        return int(str(env_page_id).strip())
+    if cha_cur is not None:
+        cha_cur.execute(
+            """
+            SELECT p.id
+            FROM public.pages p
+            JOIN public.users u ON u.id = p.user_id
+            WHERE LOWER(u.email) = 'cityhangaround@gmail.com'
+              AND p.deleted_at IS NULL
+            ORDER BY p.id DESC
+            LIMIT 1
+            """
+        )
+        row = cha_cur.fetchone()
+        if row:
+            return int(row["id"])
+    return 0
+
+
 def _slugify(value, master_id):
     cleaned = re.sub(r"[^a-z0-9]+", "-", str(value or "").lower()).strip("-")
     base = cleaned[:180] if cleaned else "product"
@@ -352,34 +375,59 @@ def sync_product_master_to_catalogue(limit=50, offset=0, dry_run=True):
                 else:
                     slug = _slugify(item["resolved_title"], master_id)
                     cha_cur.execute(
-                        """
-                        INSERT INTO public.product_catalogue
-                            (type, name, slug, category_id, brand, thumbnail_image,
-                             mrp, offer_price, status, created_at, updated_at)
-                        VALUES
-                            ('Product', %s, %s, %s, %s, %s, %s, %s, 'Active',
-                             CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                        ON CONFLICT (slug) DO UPDATE SET
-                            name = EXCLUDED.name,
-                            category_id = EXCLUDED.category_id,
-                            brand = COALESCE(EXCLUDED.brand, public.product_catalogue.brand),
-                            thumbnail_image = EXCLUDED.thumbnail_image,
-                            mrp = EXCLUDED.mrp,
-                            offer_price = EXCLUDED.offer_price,
-                            updated_at = CURRENT_TIMESTAMP
-                        RETURNING id
-                        """,
-                        (
-                            item["resolved_title"],
-                            slug,
-                            int(item["cha_product_category_id"]),
-                            item.get("brand"),
-                            item["resolved_image"],
-                            item["resolved_mrp"],
-                            item["resolved_offer_price"],
-                        ),
+                        "SELECT id FROM public.product_catalogue WHERE slug = %s LIMIT 1",
+                        (slug,),
                     )
-                    catalogue_id = int(cha_cur.fetchone()["id"])
+                    slug_match = cha_cur.fetchone()
+                    if slug_match:
+                        catalogue_id = int(slug_match["id"])
+                        cha_cur.execute(
+                            """
+                            UPDATE public.product_catalogue
+                            SET name = %s,
+                                category_id = %s,
+                                brand = COALESCE(%s, brand),
+                                thumbnail_image = %s,
+                                mrp = %s,
+                                offer_price = %s,
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE id = %s
+                            """,
+                            (
+                                item["resolved_title"],
+                                int(item["cha_product_category_id"]),
+                                item.get("brand"),
+                                item["resolved_image"],
+                                item["resolved_mrp"],
+                                item["resolved_offer_price"],
+                                catalogue_id,
+                            ),
+                        )
+                        updated_existing_count += 1
+                    else:
+                        default_page_id = _resolve_cha_page_id(cha_cur)
+                        cha_cur.execute(
+                            """
+                            INSERT INTO public.product_catalogue
+                                (page_id, type, name, slug, category_id, brand, thumbnail_image,
+                                 mrp, offer_price, status, created_at, updated_at)
+                            VALUES
+                                (%s, 'Product', %s, %s, %s, %s, %s, %s, %s, 'Active',
+                                 CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                            RETURNING id
+                            """,
+                            (
+                                default_page_id,
+                                item["resolved_title"],
+                                slug,
+                                int(item["cha_product_category_id"]),
+                                item.get("brand"),
+                                item["resolved_image"],
+                                item["resolved_mrp"],
+                                item["resolved_offer_price"],
+                            ),
+                        )
+                        catalogue_id = int(cha_cur.fetchone()["id"])
             else:
                 if catalogue_id is not None:
                     db.session.execute(
