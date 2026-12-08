@@ -157,59 +157,188 @@ def check_parent_branch_conflict(
     return None
 
 
-def suggest_candidates(hbd_node, cha_nodes, approved_by_hbd_id, limit=5):
-    """Generate branch-aware CHA candidates for one HBD category node."""
+def _bounded_similarity(left, right):
+    """Return 1 - Levenshtein distance / max length when >= 0.80, else None."""
+    size = max(len(left), len(right))
+    if not size:
+        return 1.0
+    budget = size // 5
+    if abs(len(left) - len(right)) > budget:
+        return None
+    if left == right:
+        return 1.0
+    previous = {j: j for j in range(min(len(right), budget) + 1)}
+    for i, char in enumerate(left, 1):
+        current = {0: i} if i <= budget else {}
+        for j in range(max(1, i - budget), min(len(right), i + budget) + 1):
+            cost = 0 if char == right[j - 1] else 1
+            best = budget + 1
+            if j in previous:
+                best = min(best, previous[j] + 1)
+            if j - 1 in current:
+                best = min(best, current[j - 1] + 1)
+            if j - 1 in previous:
+                best = min(best, previous[j - 1] + cost)
+            if best <= budget:
+                current[j] = best
+        previous = current
+        if not previous:
+            return None
+    distance = previous.get(len(right))
+    if distance is None:
+        return None
+    score = 1.0 - (distance / size)
+    return round(score, 4) if score >= 0.8 else None
+
+
+def _plural_variants(label):
+    """Return normalized singular/plural variants for a category label."""
+    variants = {label}
+    if not label:
+        return variants
+    if label.endswith("ies") and len(label) > 3:
+        variants.add(label[:-3] + "y")
+    elif label.endswith("y") and len(label) > 2:
+        variants.add(label[:-1] + "ies")
+    if label.endswith("es") and len(label) > 3:
+        variants.add(label[:-2])
+    if label.endswith("s") and len(label) > 2:
+        variants.add(label[:-1])
+    else:
+        variants.add(label + "s")
+    return variants
+
+
+def _build_cha_index(cha_nodes):
+    by_path = {}
+    by_leaf = {}
+    by_len = {}
+    for cha in cha_nodes.values():
+        by_path.setdefault(cha["normalized_path"], []).append(cha)
+        by_leaf.setdefault(cha["normalized_leaf"], []).append(cha)
+        by_len.setdefault(len(cha["normalized_leaf"]), []).append(cha)
+    return {"by_path": by_path, "by_leaf": by_leaf, "by_len": by_len}
+
+
+def _match_node(hbd_node, cha_nodes, cha_index, approved_by_hbd_id, synonyms=None, limit=5):
+    """4-tier branch-aware matcher combining exact path, parent narrowing, synonyms/plurals, and fuzzy."""
     norm_path = hbd_node["normalized_path"]
     norm_leaf = hbd_node["normalized_leaf"]
     parent_id = hbd_node.get("parent_id")
     approved_parent_cha_id = approved_by_hbd_id.get(parent_id) if parent_id else None
+    synonyms = synonyms or {}
 
-    exact_path_matches = []
-    parent_narrowed = []
-    leaf_matches = []
-
-    for cha in cha_nodes.values():
-        if cha["normalized_path"] == norm_path:
-            exact_path_matches.append((1.0, "full_path", cha))
-        elif (
-            approved_parent_cha_id is not None
-            and _is_descendant_or_self(cha["id"], approved_parent_cha_id, cha_nodes)
-            and cha["normalized_leaf"] == norm_leaf
-        ):
-            parent_narrowed.append((0.95, "verified_parent_leaf", cha))
-        elif cha["normalized_leaf"] == norm_leaf:
-            leaf_matches.append((0.75, "leaf_only", cha))
-
-    if exact_path_matches:
-        ranked = exact_path_matches
-        needs_review = len(exact_path_matches) > 1
-    elif parent_narrowed:
-        ranked = parent_narrowed
-        needs_review = len(parent_narrowed) > 1
-    else:
-        ranked = leaf_matches
-        # Repeated leaf without a reliable parent branch must stay in review.
-        needs_review = len(leaf_matches) > 1 or (
-            len(leaf_matches) == 1 and not parent_id and ">" not in (hbd_node.get("effective_path") or "")
-        )
-
-    candidates = [
-        {
-            "cha_product_category_id": cha["id"],
-            "name": cha["leaf_name"],
-            "category_path": cha["effective_path"],
-            "score": score,
-            "match_reason": reason,
+    # Tier 1: Exact normalized full path
+    exact = cha_index["by_path"].get(norm_path, [])
+    if exact:
+        return {
+            "candidates": [
+                {
+                    "cha_product_category_id": c["id"],
+                    "name": c["leaf_name"],
+                    "category_path": c["effective_path"],
+                    "score": 1.0,
+                    "match_reason": "full_path",
+                }
+                for c in exact[:limit]
+            ],
+            "needs_review": len(exact) > 1,
         }
-        for score, reason, cha in ranked[:limit]
-    ]
+
+    # Build candidate pool from exact leaf, plural variants, and synonym lookup
+    lookup_keys = _plural_variants(norm_leaf)
+    syn_target = synonyms.get(norm_leaf)
+    if syn_target:
+        lookup_keys.update(_plural_variants(syn_target))
+
+    leaf_pool = []
+    seen_ids = set()
+    for key in lookup_keys:
+        for c in cha_index["by_leaf"].get(key, []):
+            if c["id"] not in seen_ids:
+                seen_ids.add(c["id"])
+                leaf_pool.append((c, key == norm_leaf))
+
+    # Tier 2: Verified parent branch narrowing
+    if approved_parent_cha_id is not None and leaf_pool:
+        narrowed = [
+            (c, is_exact)
+            for c, is_exact in leaf_pool
+            if _is_descendant_or_self(c["id"], approved_parent_cha_id, cha_nodes)
+        ]
+        if narrowed:
+            return {
+                "candidates": [
+                    {
+                        "cha_product_category_id": c["id"],
+                        "name": c["leaf_name"],
+                        "category_path": c["effective_path"],
+                        "score": 0.95 if is_exact else 0.92,
+                        "match_reason": "verified_parent_leaf" if is_exact else "verified_parent_variant",
+                    }
+                    for c, is_exact in narrowed[:limit]
+                ],
+                "needs_review": len(narrowed) > 1,
+            }
+
+    # Tier 3: Unique leaf / plural / synonym match (when not an unparented single-word label)
+    if leaf_pool:
+        is_unparented_single = (
+            len(leaf_pool) == 1
+            and not parent_id
+            and ">" not in (hbd_node.get("effective_path") or "")
+        )
+        is_exact_only = len(leaf_pool) == 1 and leaf_pool[0][1]
+        score = 0.92 if is_exact_only else 0.90
+        if len(leaf_pool) > 1:
+            score = 0.75
+        return {
+            "candidates": [
+                {
+                    "cha_product_category_id": c["id"],
+                    "name": c["leaf_name"],
+                    "category_path": c["effective_path"],
+                    "score": score,
+                    "match_reason": "unique_leaf" if len(leaf_pool) == 1 else "leaf_only",
+                }
+                for c, _ in leaf_pool[:limit]
+            ],
+            "needs_review": len(leaf_pool) > 1 or is_unparented_single,
+        }
+
+    # Tier 4: Bounded Levenshtein (>= 0.80) on length-compatible CHA leaves (always review)
+    fuzzy_matches = []
+    if len(norm_leaf) >= 4:
+        budget = len(norm_leaf) // 5
+        for target_len in range(max(4, len(norm_leaf) - budget), len(norm_leaf) + budget + 1):
+            for c in cha_index["by_len"].get(target_len, []):
+                sim = _bounded_similarity(norm_leaf, c["normalized_leaf"])
+                if sim is not None:
+                    fuzzy_matches.append((sim, c))
+        fuzzy_matches.sort(key=lambda pair: (-pair[0], pair[1]["id"]))
+
     return {
-        "candidates": candidates,
-        "needs_review": needs_review,
+        "candidates": [
+            {
+                "cha_product_category_id": c["id"],
+                "name": c["leaf_name"],
+                "category_path": c["effective_path"],
+                "score": sim,
+                "match_reason": "fuzzy_levenshtein",
+            }
+            for sim, c in fuzzy_matches[:limit]
+        ],
+        "needs_review": bool(fuzzy_matches),
     }
 
 
-def detect_alignment_drift(hbd_nodes, cha_nodes, alignment_rows, sample_limit=25):
+def suggest_candidates(hbd_node, cha_nodes, approved_by_hbd_id, limit=5, synonyms=None):
+    """Generate branch-aware CHA candidates for one HBD category node."""
+    cha_index = _build_cha_index(cha_nodes)
+    return _match_node(hbd_node, cha_nodes, cha_index, approved_by_hbd_id, synonyms=synonyms, limit=limit)
+
+
+def detect_alignment_drift(hbd_nodes, cha_nodes, alignment_rows, sample_limit=25, synonyms=None):
     """Compare HBD categories, CHA categories, and alignment rows without mutating DB."""
     by_hbd_id = {int(row["hbd_product_category_id"]): dict(row) for row in alignment_rows}
     approved_by_hbd_id = {
@@ -218,13 +347,7 @@ def detect_alignment_drift(hbd_nodes, cha_nodes, alignment_rows, sample_limit=25
         if row.get("alignment_status") == "matched" and row.get("cha_product_category_id") is not None
     }
 
-    # Index CHA nodes by normalized_path and normalized_leaf for O(1) lookup
-    cha_by_path = {}
-    cha_by_leaf = {}
-    for cha in cha_nodes.values():
-        cha_by_path.setdefault(cha["normalized_path"], []).append(cha)
-        cha_by_leaf.setdefault(cha["normalized_leaf"], []).append(cha)
-
+    cha_index = _build_cha_index(cha_nodes)
     broken_targets = []
     for hbd_id, row in by_hbd_id.items():
         cha_id = row.get("cha_product_category_id")
@@ -246,37 +369,18 @@ def detect_alignment_drift(hbd_nodes, cha_nodes, alignment_rows, sample_limit=25
         if len(auto_match_ready) >= sample_limit and len(needs_review) >= sample_limit:
             continue
 
-        norm_path = hbd_node["normalized_path"]
-        norm_leaf = hbd_node["normalized_leaf"]
-        parent_id = hbd_node.get("parent_id")
-        approved_parent_cha_id = approved_by_hbd_id.get(parent_id) if parent_id else None
-
-        exact = cha_by_path.get(norm_path, [])
-        leaf_pool = cha_by_leaf.get(norm_leaf, [])
-        narrowed = (
-            [c for c in leaf_pool if _is_descendant_or_self(c["id"], approved_parent_cha_id, cha_nodes)]
-            if approved_parent_cha_id is not None and not exact
-            else []
+        result = _match_node(
+            hbd_node, cha_nodes, cha_index, approved_by_hbd_id, synonyms=synonyms, limit=3
         )
-
-        if exact:
-            cands = [{"cha_product_category_id": c["id"], "name": c["leaf_name"], "category_path": c["effective_path"], "score": 1.0, "match_reason": "full_path"} for c in exact[:3]]
-            ambiguous = len(exact) > 1
-        elif narrowed:
-            cands = [{"cha_product_category_id": c["id"], "name": c["leaf_name"], "category_path": c["effective_path"], "score": 0.95, "match_reason": "verified_parent_leaf"} for c in narrowed[:3]]
-            ambiguous = len(narrowed) > 1
-        else:
-            cands = [{"cha_product_category_id": c["id"], "name": c["leaf_name"], "category_path": c["effective_path"], "score": 0.75, "match_reason": "leaf_only"} for c in leaf_pool[:3]]
-            ambiguous = len(leaf_pool) > 1 or (len(leaf_pool) == 1 and not parent_id and ">" not in (hbd_node.get("effective_path") or ""))
-
-        if cands and not ambiguous and len(auto_match_ready) < sample_limit:
+        cands = result["candidates"]
+        if cands and not result["needs_review"] and len(auto_match_ready) < sample_limit:
             auto_match_ready.append({
                 "hbd_product_category_id": hbd_id,
                 "marketplace_name": hbd_node.get("marketplace_name"),
                 "hbd_category_path": hbd_node.get("effective_path"),
                 "suggested": cands[0],
             })
-        elif cands and ambiguous and len(needs_review) < sample_limit:
+        elif cands and result["needs_review"] and len(needs_review) < sample_limit:
             needs_review.append({
                 "hbd_product_category_id": hbd_id,
                 "marketplace_name": hbd_node.get("marketplace_name"),

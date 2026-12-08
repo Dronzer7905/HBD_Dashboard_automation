@@ -273,6 +273,45 @@ class HbdChaAlignmentTests(unittest.TestCase):
         self.assertIn(1, nodes)
         self.assertEqual(issues[0]["issue"], "missing_parent")
 
+    def test_bg111_plural_synonym_and_fuzzy_tiers(self):
+        cha_nodes, _ = build_and_validate_tree(
+            [
+                {"id": 100, "parent_id": None, "name": "Electronics"},
+                {"id": 102, "parent_id": 100, "name": "Headphones"},
+                {"id": 200, "parent_id": None, "name": "Soft Drinks"},
+            ],
+            id_key="id",
+            parent_key="parent_id",
+            name_key="name",
+        )
+        # Plural match under parent
+        hbd_nodes, _ = build_and_validate_tree(
+            [
+                {"id": 1, "parent_id": None, "category_name": "Electronics", "category_level": 1, "category_path": "Electronics"},
+                {"id": 2, "parent_id": 1, "category_name": "Electronics", "subcategory_name": "Headphone", "category_level": 2, "category_path": "Electronics > Headphone"},
+                {"id": 3, "parent_id": 1, "category_name": "Electronics", "subcategory_name": "Aerated Drinks", "category_level": 2, "category_path": "Electronics > Aerated Drinks"},
+                {"id": 4, "parent_id": 1, "category_name": "Electronics", "subcategory_name": "Headphons", "category_level": 2, "category_path": "Electronics > Headphons"},
+            ],
+            id_key="id",
+            parent_key="parent_id",
+            name_key="name",
+            level_key="category_level",
+            stored_path_key="category_path",
+        )
+        res_plural = suggest_candidates(hbd_nodes[2], cha_nodes, {1: 100})
+        self.assertEqual(res_plural["candidates"][0]["cha_product_category_id"], 102)
+        self.assertFalse(res_plural["needs_review"])
+
+        res_syn = suggest_candidates(
+            hbd_nodes[3], cha_nodes, {}, synonyms={"aerated drinks": "soft drinks"}
+        )
+        self.assertEqual(res_syn["candidates"][0]["cha_product_category_id"], 200)
+        self.assertFalse(res_syn["needs_review"])
+
+        res_fuzzy = suggest_candidates(hbd_nodes[4], cha_nodes, {})
+        self.assertEqual(res_fuzzy["candidates"][0]["cha_product_category_id"], 102)
+        self.assertTrue(res_fuzzy["needs_review"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,7 +10,10 @@ from services.product_master_service import (
     accept_offer,
     backfill_legacy_rows,
 )
-from services.product_catalogue_sync_service import sync_product_master_to_catalogue
+from services.product_catalogue_sync_service import (
+    capture_cha_catalogue_changes,
+    sync_product_master_to_catalogue,
+)
 
 product_master_bp = Blueprint("product_master_bp", __name__)
 logger = logging.getLogger(__name__)
@@ -549,7 +552,7 @@ def fetch_product_master_stats():
 def preview_catalogue_sync():
     """Dry-run preflight preview of Product Master -> product_catalogue readiness."""
     try:
-        limit = max(1, min(request.args.get("limit", 100, type=int), 500))
+        limit = max(1, min(request.args.get("limit", 50, type=int), 500))
         offset = max(0, request.args.get("offset", 0, type=int))
         result = sync_product_master_to_catalogue(limit=limit, offset=offset, dry_run=True)
         return jsonify(result), 200
@@ -557,6 +560,20 @@ def preview_catalogue_sync():
         db.session.rollback()
         logger.exception("Could not preview product_catalogue sync.")
         return jsonify({"error": "Could not preview product_catalogue sync."}), 500
+
+
+@product_master_bp.route("/catalogue-sync/inbound-preview", methods=["GET"], strict_slashes=False)
+def preview_catalogue_inbound_sync():
+    """Dry-run preview of new/edited/offline products in CityHangaround product_catalogue."""
+    try:
+        limit = max(1, min(request.args.get("limit", 50, type=int), 500))
+        offset = max(0, request.args.get("offset", 0, type=int))
+        result = capture_cha_catalogue_changes(limit=limit, offset=offset, dry_run=True)
+        return jsonify(result), 200
+    except Exception:
+        db.session.rollback()
+        logger.exception("Could not preview inbound product_catalogue capture.")
+        return jsonify({"error": "Could not preview inbound product_catalogue capture."}), 500
 
 
 @product_master_bp.route("/fetch-data", methods=["GET"], strict_slashes=False)

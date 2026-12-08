@@ -11,6 +11,7 @@ from services.hbd_cha_alignment_service import (
     build_and_validate_tree,
     check_parent_branch_conflict,
     detect_alignment_drift,
+    normalize_label,
     suggest_candidates,
 )
 
@@ -120,7 +121,7 @@ def _load_hbd_tree_and_approvals():
         [dict(r) for r in hbd_rows],
         id_key="id",
         parent_key="parent_id",
-        name_key="category_name",
+        name_key="name",
         level_key="category_level",
         stored_path_key="category_path",
     )
@@ -256,6 +257,22 @@ def search_cha_categories():
         }), 500
 
 
+def _load_synonyms():
+    """Load optional BG-1.11 synonym dictionary for category alignment."""
+    try:
+        rows = db.session.execute(
+            text("SELECT raw_term, canonical_term FROM category_mapping_synonyms")
+        ).mappings().all()
+        return {
+            normalize_label(r["raw_term"]): normalize_label(r["canonical_term"])
+            for r in rows
+            if r.get("raw_term") and r.get("canonical_term")
+        }
+    except Exception:
+        db.session.rollback()
+        return {}
+
+
 @hbd_cha_alignment_bp.route("/suggest/<int:hbd_product_category_id>", methods=["GET"])
 def suggest_cha_categories(hbd_product_category_id):
     try:
@@ -264,7 +281,9 @@ def suggest_cha_categories(hbd_product_category_id):
         if not hbd_node:
             return jsonify({"success": False, "error": "HBD category not found"}), 404
         cha_nodes, _ = build_and_validate_tree(_fetch_cha_rows())
-        result = suggest_candidates(hbd_node, cha_nodes, approved_by_hbd_id)
+        result = suggest_candidates(
+            hbd_node, cha_nodes, approved_by_hbd_id, synonyms=_load_synonyms()
+        )
         return jsonify({
             "success": True,
             "hbd_product_category_id": hbd_product_category_id,
@@ -640,7 +659,9 @@ def check_alignment_sync_drift():
                 FROM hbd_cha_category_alignment
             """)
         ).mappings().all()
-        drift = detect_alignment_drift(hbd_nodes, cha_nodes, [dict(r) for r in alignment_rows])
+        drift = detect_alignment_drift(
+            hbd_nodes, cha_nodes, [dict(r) for r in alignment_rows], synonyms=_load_synonyms()
+        )
         return jsonify({
             "success": True,
             "dry_run": True,
@@ -665,7 +686,8 @@ def auto_map_categories():
     try:
         data = request.get_json(silent=True) or {}
         dry_run = bool(data.get("dry_run", True))
-        min_score = float(data.get("min_score", 0.95))
+        min_score = float(data.get("min_score", 0.90))
+        batch_limit = max(1, min(int(data.get("limit", 50)), 200))
         reviewer = str(data.get("reviewed_by") or "auto-mapper").strip()[:100]
 
         hbd_nodes, _, _ = _load_hbd_tree_and_approvals()
@@ -677,19 +699,21 @@ def auto_map_categories():
             """)
         ).mappings().all()
         drift = detect_alignment_drift(
-            hbd_nodes, cha_nodes, [dict(r) for r in alignment_rows], sample_limit=5000
+            hbd_nodes, cha_nodes, [dict(r) for r in alignment_rows],
+            sample_limit=5000, synonyms=_load_synonyms()
         )
 
         eligible = [
             item
             for item in drift["auto_match_ready_sample"]
             if float(item["suggested"]["score"]) >= min_score
-        ]
+        ][:batch_limit]
 
         if dry_run:
             return jsonify({
                 "success": True,
                 "dry_run": True,
+                "batch_limit": batch_limit,
                 "eligible_count": len(eligible),
                 "unmapped_count": drift["unmapped_count"],
                 "needs_review_count": len(drift["needs_review_sample"]),
