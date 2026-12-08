@@ -395,9 +395,16 @@ class MappingAPITests(unittest.TestCase):
         self.assertEqual(self.post('map-category', {'mapping_id': 1, 'master_category_id': 2}).status_code, 200)
 
     def test_unauthenticated_requests(self):
-        for method, path in [('get', 'categories'), ('post', 'map-category'), ('post', 'auto-map')]:
+        # Main deliberately made category reads public (35d46b0). Mutations
+        # retain JWT/approver requirements; do not restore the old read policy.
+        self.assertEqual(self.client.get('/api/mapping/categories').status_code, 200)
+        for method, path in [('post', 'map-category'), ('post', 'auto-map')]:
             result = getattr(self.client, method)('/api/mapping/' + path)
             self.assertEqual(result.status_code, 401)
+
+    def test_invalid_token_is_rejected_even_for_public_category_read(self):
+        response = self.client.get('/api/mapping/categories', headers={'Authorization': 'Bearer invalid'})
+        self.assertEqual(response.status_code, 422)
 
     def test_unauthorized_and_default_deny(self):
         data = {'mapping_id': 1, 'master_category_id': 2}

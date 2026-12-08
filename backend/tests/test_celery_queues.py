@@ -213,7 +213,7 @@ class QueueRoutingTests(unittest.TestCase):
         with ExitStack() as stack:
             for name, (queues, _) in PROFILES.items():
                 stack.enter_context(start_worker(self.app, pool='solo', concurrency=1,
-                    queues=sorted(queues), hostname=f'bg11-{name}@offline', perform_ping_check=False,
+                    queues=sorted(queues), perform_ping_check=False,
                     shutdown_timeout=10))
             try:
                 blocked = heavy.delay()
@@ -289,7 +289,7 @@ function Invoke-QueueFixture {{
 }}
 & '{script}' -Queue '{name}'
 """
-                    result = subprocess.run([POWERSHELL, '-NoProfile', '-NonInteractive', '-Command', wrapper],
+                    result = subprocess.run([POWERSHELL, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-NonInteractive', '-Command', wrapper],
                                             capture_output=True, text=True, timeout=15)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     args = json.loads(next(line for line in result.stdout.splitlines() if line.startswith('[')))
@@ -315,13 +315,15 @@ function Start-Process {{
 & '{script}'
 ConvertTo-Json -Compress -Depth 5 -InputObject @($global:bg11Started.ToArray())
 """
-        result = subprocess.run([POWERSHELL, '-NoProfile', '-NonInteractive', '-Command', wrapper],
+        result = subprocess.run([POWERSHELL, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-NonInteractive', '-Command', wrapper],
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         started = json.loads(next(line for line in result.stdout.splitlines() if line.startswith('[')))
-        self.assertEqual(len(started), 6)
+        self.assertEqual(len(started), 7)
         self.assertEqual({option(p['arguments'], '-Queue') for p in started[:4]}, set(PROFILES))
         self.assertTrue(all(p['window'] == 'Hidden' for p in started))
+        self.assertTrue(any('start_beat.ps1' in ' '.join(p['arguments']) for p in started))
+        self.assertTrue(all(option(p['arguments'], '-ExecutionPolicy') == 'Bypass' for p in started[:5]))
 
 
 if __name__ == '__main__':

@@ -194,6 +194,10 @@ import tasks.deep_scraper_task
 import tasks.refresh_top_cities
 import tasks.refresh_locations
 import tasks.auto_clean_pipeline
+
+# Configure after task registration; unimplemented scraper tasks stay disabled.
+from celery_schedules import configure_scraper_schedules
+configure_scraper_schedules(celery, os.environ)
 # # SECTION 8: Prometheus Metrics Server (starts with worker)
 # @worker_ready.connect
 # def start_metrics_on_worker_ready(**kwargs):

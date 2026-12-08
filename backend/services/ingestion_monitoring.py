@@ -7,6 +7,8 @@ import redis
 import sqlalchemy as sa
 
 from celery_queues import monitored_queue_names
+from celery_schedules import scraper_schedules
+from celery_scheduler import LEASE_KEY
 from services.ingestion_storage import IngestionError
 from services.ingestion_store import now
 
@@ -179,6 +181,15 @@ def schedulers_status():
     except Exception:
         store = None
     schedules = celery.conf.beat_schedule or {}
+    timezone = getattr(celery.conf, 'hbd_scraper_timezone', None) or 'Asia/Kolkata'
+    planned = scraper_schedules(timezone)
+    enabled_ids = getattr(celery.conf, 'hbd_scraper_schedule_ids', None) or []
+    beat = {'status': 'unavailable'}
+    if store is not None:
+        try:
+            beat = {'status': 'healthy' if store.get(LEASE_KEY) else 'offline'}
+        except Exception:
+            pass
     result = {}
     for alias, name in TASK_ALIASES.items():
         registered = name in celery.tasks
@@ -193,15 +204,22 @@ def schedulers_status():
                                     error='Worker task failed' if state == 'FAILURE' else None)
             except Exception:
                 last_run = {'state': 'UNAVAILABLE'}
-        result[alias] = dict(task_name=name, registered=registered, enabled=registered,
+        planned_id = next((key for key, entry in planned.items() if entry['task'] == name), None)
+        enabled = schedule is not None
+        result[alias] = dict(task_name=name, registered=registered, enabled=enabled,
             healthy=registered and workers['status'] == 'healthy' and broker_health['status'] == 'healthy',
             status='available' if registered else 'not_implemented',
             schedule=str(schedule['schedule']) if schedule else None,
-            schedule_configured=schedule is not None, last_run=last_run)
-    return dict(status='success' if broker_health['status'] == 'healthy' and workers['status'] == 'healthy'
+            schedule_configured=enabled, last_run=last_run,
+            planned_schedule_id=planned_id,
+            planned_schedule=str(planned[planned_id]['schedule']) if planned_id else None,
+            schedule_timezone=celery.conf.timezone,
+            schedule_requested=planned_id in enabled_ids if planned_id else enabled,
+            disabled_reason=('task_unavailable' if not registered else 'not_enabled') if not enabled else None)
+    return dict(status='success' if broker_health['status'] == 'healthy' and workers['status'] == 'healthy' and beat['status'] == 'healthy'
                 else 'degraded', schedulers=result, health={'broker': broker_health, 'workers': workers,
-                'beat': {'status': 'unknown', 'message': 'Configuration is visible; Beat heartbeat is not instrumented'}},
-                timezone=celery.conf.timezone, updated_at=now().isoformat())
+                'beat': beat}, timezone=celery.conf.timezone, scraper_timezone=timezone,
+                updated_at=now().isoformat())
 
 
 def result_state(celery, task_id):
