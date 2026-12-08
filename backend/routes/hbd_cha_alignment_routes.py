@@ -700,7 +700,7 @@ def auto_map_categories():
         ).mappings().all()
         drift = detect_alignment_drift(
             hbd_nodes, cha_nodes, [dict(r) for r in alignment_rows],
-            sample_limit=5000, synonyms=_load_synonyms()
+            sample_limit=5000, synonyms=_load_synonyms(), include_fuzzy=(min_score < 0.90)
         )
 
         eligible = [

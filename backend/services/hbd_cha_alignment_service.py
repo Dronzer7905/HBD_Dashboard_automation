@@ -220,7 +220,7 @@ def _build_cha_index(cha_nodes):
     return {"by_path": by_path, "by_leaf": by_leaf, "by_len": by_len}
 
 
-def _match_node(hbd_node, cha_nodes, cha_index, approved_by_hbd_id, synonyms=None, limit=5):
+def _match_node(hbd_node, cha_nodes, cha_index, approved_by_hbd_id, synonyms=None, limit=5, include_fuzzy=True):
     """4-tier branch-aware matcher combining exact path, parent narrowing, synonyms/plurals, and fuzzy."""
     norm_path = hbd_node["normalized_path"]
     norm_leaf = hbd_node["normalized_leaf"]
@@ -308,7 +308,7 @@ def _match_node(hbd_node, cha_nodes, cha_index, approved_by_hbd_id, synonyms=Non
 
     # Tier 4: Bounded Levenshtein (>= 0.80) on length-compatible CHA leaves (always review)
     fuzzy_matches = []
-    if len(norm_leaf) >= 4:
+    if include_fuzzy and len(norm_leaf) >= 4:
         budget = len(norm_leaf) // 5
         for target_len in range(max(4, len(norm_leaf) - budget), len(norm_leaf) + budget + 1):
             for c in cha_index["by_len"].get(target_len, []):
@@ -338,7 +338,7 @@ def suggest_candidates(hbd_node, cha_nodes, approved_by_hbd_id, limit=5, synonym
     return _match_node(hbd_node, cha_nodes, cha_index, approved_by_hbd_id, synonyms=synonyms, limit=limit)
 
 
-def detect_alignment_drift(hbd_nodes, cha_nodes, alignment_rows, sample_limit=25, synonyms=None):
+def detect_alignment_drift(hbd_nodes, cha_nodes, alignment_rows, sample_limit=25, synonyms=None, include_fuzzy=True):
     """Compare HBD categories, CHA categories, and alignment rows without mutating DB."""
     by_hbd_id = {int(row["hbd_product_category_id"]): dict(row) for row in alignment_rows}
     approved_by_hbd_id = {
@@ -370,7 +370,7 @@ def detect_alignment_drift(hbd_nodes, cha_nodes, alignment_rows, sample_limit=25
             continue
 
         result = _match_node(
-            hbd_node, cha_nodes, cha_index, approved_by_hbd_id, synonyms=synonyms, limit=3
+            hbd_node, cha_nodes, cha_index, approved_by_hbd_id, synonyms=synonyms, limit=3, include_fuzzy=include_fuzzy
         )
         cands = result["candidates"]
         if cands and not result["needs_review"] and len(auto_match_ready) < sample_limit:
