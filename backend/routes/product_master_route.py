@@ -548,6 +548,58 @@ def fetch_product_master_stats():
         return jsonify({"error": "Could not load Product Master stats."}), 500
 
 
+@product_master_bp.route("/catalogue-sync/status", methods=["GET"], strict_slashes=False)
+def get_catalogue_sync_status():
+    """Return processed, locked, and pending counts for Product Master <-> product_catalogue sync."""
+    try:
+        if db.engine.dialect.name == "postgresql":
+            total_masters = db.session.execute(
+                text(
+                    "SELECT GREATEST(COALESCE(reltuples::bigint, 0), 0) "
+                    "FROM pg_class WHERE oid = 'public.product_identity_master'::regclass"
+                )
+            ).scalar() or 0
+            total_cha = db.session.execute(
+                text(
+                    "SELECT GREATEST(COALESCE(reltuples::bigint, 0), 0) "
+                    "FROM pg_class WHERE oid = 'public.product_catalogue'::regclass"
+                )
+            ).scalar() or 0
+            has_synced = db.session.execute(
+                text("SELECT to_regclass('gold_mart.synced_products') IS NOT NULL")
+            ).scalar()
+            synced_table = "gold_mart.synced_products" if has_synced else None
+        else:
+            total_masters = db.session.execute(text("SELECT COUNT(*) FROM product_identity_master")).scalar() or 0
+            total_cha = db.session.execute(text("SELECT COUNT(*) FROM product_catalogue")).scalar() or 0
+            has_synced = db.session.execute(
+                text("SELECT 1 FROM sqlite_master WHERE type='table' AND name='synced_products'")
+            ).scalar()
+            synced_table = "synced_products" if has_synced else None
+
+        synced_count = 0
+        locked_count = 0
+        if synced_table:
+            synced_count = db.session.execute(text(f"SELECT COUNT(*) FROM {synced_table}")).scalar() or 0
+            locked_count = db.session.execute(
+                text(f"SELECT COUNT(*) FROM {synced_table} WHERE is_manually_edited IS TRUE")
+                if db.engine.dialect.name == "postgresql"
+                else text(f"SELECT COUNT(*) FROM {synced_table} WHERE is_manually_edited = 1")
+            ).scalar() or 0
+
+        return jsonify({
+            "total_masters": int(total_masters),
+            "total_cha_catalogue": int(total_cha),
+            "synced_count": int(synced_count),
+            "locked_count": int(locked_count),
+            "pending_outbound": max(0, int(total_masters) - int(synced_count)),
+        }), 200
+    except Exception:
+        db.session.rollback()
+        logger.exception("Could not load catalogue sync status.")
+        return jsonify({"error": "Could not load catalogue sync status."}), 500
+
+
 @product_master_bp.route("/catalogue-sync/preview", methods=["GET"], strict_slashes=False)
 def preview_catalogue_sync():
     """Dry-run preflight preview of Product Master -> product_catalogue readiness."""
@@ -562,6 +614,23 @@ def preview_catalogue_sync():
         return jsonify({"error": "Could not preview product_catalogue sync."}), 500
 
 
+@product_master_bp.route("/catalogue-sync/outbound", methods=["POST"], strict_slashes=False)
+@jwt_required()
+def run_catalogue_outbound_sync():
+    """Approval-gated small-batch outbound sync to product_catalogue."""
+    data = request.get_json(silent=True) or {}
+    try:
+        limit = max(1, min(int(data.get("limit", 50)), 200))
+        offset = max(0, int(data.get("offset", 0)))
+        dry_run = bool(data.get("dry_run", True))
+        result = sync_product_master_to_catalogue(limit=limit, offset=offset, dry_run=dry_run)
+        return jsonify(result), 200
+    except Exception:
+        db.session.rollback()
+        logger.exception("Outbound product_catalogue sync failed.")
+        return jsonify({"error": "Outbound product_catalogue sync failed."}), 500
+
+
 @product_master_bp.route("/catalogue-sync/inbound-preview", methods=["GET"], strict_slashes=False)
 def preview_catalogue_inbound_sync():
     """Dry-run preview of new/edited/offline products in CityHangaround product_catalogue."""
@@ -574,6 +643,23 @@ def preview_catalogue_inbound_sync():
         db.session.rollback()
         logger.exception("Could not preview inbound product_catalogue capture.")
         return jsonify({"error": "Could not preview inbound product_catalogue capture."}), 500
+
+
+@product_master_bp.route("/catalogue-sync/inbound", methods=["POST"], strict_slashes=False)
+@jwt_required()
+def run_catalogue_inbound_sync():
+    """Approval-gated small-batch inbound capture from product_catalogue."""
+    data = request.get_json(silent=True) or {}
+    try:
+        limit = max(1, min(int(data.get("limit", 50)), 200))
+        offset = max(0, int(data.get("offset", 0)))
+        dry_run = bool(data.get("dry_run", True))
+        result = capture_cha_catalogue_changes(limit=limit, offset=offset, dry_run=dry_run)
+        return jsonify(result), 200
+    except Exception:
+        db.session.rollback()
+        logger.exception("Inbound product_catalogue capture failed.")
+        return jsonify({"error": "Inbound product_catalogue capture failed."}), 500
 
 
 @product_master_bp.route("/fetch-data", methods=["GET"], strict_slashes=False)

@@ -74,6 +74,98 @@ export default function CleanProductMaster() {
   const [resolvingReview, setResolvingReview] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [syncStatus, setSyncStatus] = useState(null);
+  const [outboundPreview, setOutboundPreview] = useState(null);
+  const [inboundPreview, setInboundPreview] = useState(null);
+  const [syncBatchLimit, setSyncBatchLimit] = useState(50);
+  const [syncOffset, setSyncOffset] = useState(0);
+  const [syncBusy, setSyncBusy] = useState(false);
+
+  const loadCatalogueSyncStatus = useCallback(async () => {
+    try {
+      const { data } = await api.get("/product-master/catalogue-sync/status");
+      setSyncStatus(data || null);
+    } catch (requestError) {
+      setError(errorText(requestError, "Could not load catalogue sync progress."));
+    }
+  }, []);
+
+  const previewOutboundBatch = async () => {
+    setSyncBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const { data } = await api.get("/product-master/catalogue-sync/preview", {
+        params: { limit: syncBatchLimit, offset: syncOffset },
+      });
+      setOutboundPreview(data);
+    } catch (requestError) {
+      setError(errorText(requestError, "Could not preview outbound batch."));
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const approveOutboundBatch = async () => {
+    setSyncBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const { data } = await api.post("/product-master/catalogue-sync/outbound", {
+        limit: syncBatchLimit,
+        offset: syncOffset,
+        dry_run: false,
+      });
+      setOutboundPreview(null);
+      setNotice(
+        `Outbound batch synced: ${data.synced_count || 0} synced (${data.updated_existing_count || 0} existing updated, ${data.skipped_locked || 0} locked skipped).`,
+      );
+      await loadCatalogueSyncStatus();
+    } catch (requestError) {
+      setError(errorText(requestError, "Could not run outbound batch sync."));
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const previewInboundBatch = async () => {
+    setSyncBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const { data } = await api.get("/product-master/catalogue-sync/inbound-preview", {
+        params: { limit: syncBatchLimit, offset: syncOffset },
+      });
+      setInboundPreview(data);
+    } catch (requestError) {
+      setError(errorText(requestError, "Could not preview inbound batch."));
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const approveInboundBatch = async () => {
+    setSyncBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const { data } = await api.post("/product-master/catalogue-sync/inbound", {
+        limit: syncBatchLimit,
+        offset: syncOffset,
+        dry_run: false,
+      });
+      setInboundPreview(null);
+      setNotice(
+        `Inbound batch captured: ${data.captured_count || 0} new captured, ${data.locked_modified_count || 0} modified locked, ${data.queued_review_count || 0} queued for review.`,
+      );
+      await loadCatalogueSyncStatus();
+      loadProducts();
+    } catch (requestError) {
+      setError(errorText(requestError, "Could not capture inbound batch."));
+    } finally {
+      setSyncBusy(false);
+    }
+  };
 
   const loadProducts = useCallback(async () => {
     setLoading(true);
@@ -290,6 +382,16 @@ export default function CleanProductMaster() {
             onClick={() => setTab("review")}
           >
             Incoming review ({reviews.length})
+          </Button>
+          <Button
+            size="sm"
+            variant={tab === "sync" ? "filled" : "outlined"}
+            onClick={() => {
+              setTab("sync");
+              loadCatalogueSyncStatus();
+            }}
+          >
+            CHA Catalogue Sync
           </Button>
         </div>
       </div>
@@ -616,7 +718,7 @@ export default function CleanProductMaster() {
             </div>
           </Card>
         </>
-      ) : (
+      ) : tab === "review" ? (
         <Card>
           <CardBody className="overflow-x-auto p-0">
             <table className="w-full min-w-[1000px] text-left text-sm">
@@ -880,6 +982,160 @@ export default function CleanProductMaster() {
             </table>
           </CardBody>
         </Card>
+      ) : (
+        <div className="space-y-4">
+          {syncStatus && (
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <div className="rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
+                <div className="text-xs text-gray-500">Processed / Synced</div>
+                <div className="mt-1 text-xl font-bold text-green-700">
+                  {Number(syncStatus.synced_count || 0).toLocaleString()}
+                </div>
+              </div>
+              <div className="rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
+                <div className="text-xs text-gray-500">Pending Outbound</div>
+                <div className="mt-1 text-xl font-bold text-amber-700">
+                  {Number(syncStatus.pending_outbound || 0).toLocaleString()}
+                </div>
+              </div>
+              <div className="rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
+                <div className="text-xs text-gray-500">Locked (CHA Manual Edits)</div>
+                <div className="mt-1 text-xl font-bold text-blue-700">
+                  {Number(syncStatus.locked_count || 0).toLocaleString()}
+                </div>
+              </div>
+              <div className="rounded-lg border border-gray-200 bg-white p-3 shadow-sm">
+                <div className="text-xs text-gray-500">CityHangaround Catalogue</div>
+                <div className="mt-1 text-xl font-bold text-gray-900">
+                  {Number(syncStatus.total_cha_catalogue || 0).toLocaleString()}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <Card>
+            <CardBody className="flex flex-wrap items-end gap-3 p-4">
+              <label className="flex flex-col gap-1 text-xs text-gray-600">
+                Batch size
+                <input
+                  type="number"
+                  min={1}
+                  max={200}
+                  value={syncBatchLimit}
+                  onChange={(e) => setSyncBatchLimit(Number(e.target.value) || 50)}
+                  className="w-28 rounded border border-gray-300 bg-white px-3 py-2 text-sm"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-xs text-gray-600">
+                Offset
+                <input
+                  type="number"
+                  min={0}
+                  value={syncOffset}
+                  onChange={(e) => setSyncOffset(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-32 rounded border border-gray-300 bg-white px-3 py-2 text-sm"
+                />
+              </label>
+              <Button size="sm" variant="outlined" disabled={syncBusy} onClick={loadCatalogueSyncStatus}>
+                Refresh Status
+              </Button>
+            </CardBody>
+          </Card>
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <Card>
+              <CardBody className="space-y-3 p-4">
+                <Typography variant="h6">Outbound: Product Master → CityHangaround</Typography>
+                <p className="text-xs text-gray-600">
+                  Only products with aligned (matched) CHA categories are eligible. Existing catalogue rows are updated in place without duplicates.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" variant="outlined" disabled={syncBusy} onClick={previewOutboundBatch}>
+                    Preview Outbound Batch
+                  </Button>
+                  {outboundPreview && outboundPreview.ready_count > 0 && (
+                    <Button size="sm" color="green" disabled={syncBusy} onClick={approveOutboundBatch}>
+                      Approve & Sync Batch ({outboundPreview.ready_count})
+                    </Button>
+                  )}
+                </div>
+                {outboundPreview && (
+                  <div className="rounded border border-gray-200 bg-gray-50 p-3 text-xs space-y-1">
+                    <div>
+                      Scanned: <strong>{outboundPreview.scanned}</strong> · Ready:{" "}
+                      <strong className="text-green-700">{outboundPreview.ready_count}</strong> · Blocked:{" "}
+                      <strong className="text-amber-700">{outboundPreview.blocked_count}</strong>
+                    </div>
+                    {outboundPreview.ready_sample?.length > 0 && (
+                      <div className="pt-1">
+                        <strong>Ready sample:</strong>
+                        <ul className="list-disc pl-4">
+                          {outboundPreview.ready_sample.slice(0, 5).map((r) => (
+                            <li key={r.master_id}>
+                              #{r.master_id} {r.title} → CHA Cat #{r.cha_product_category_id} ({money(r.offer_price)})
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {outboundPreview.blocked_sample?.length > 0 && (
+                      <div className="pt-1 text-amber-800">
+                        <strong>Blocked sample:</strong>{" "}
+                        {outboundPreview.blocked_sample
+                          .slice(0, 5)
+                          .map((b) => `#${b.master_id} (${b.reason})`)
+                          .join(", ")}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </CardBody>
+            </Card>
+
+            <Card>
+              <CardBody className="space-y-3 p-4">
+                <Typography variant="h6">Inbound: CityHangaround → Product Master</Typography>
+                <p className="text-xs text-gray-600">
+                  Captures new or modified offline, vendor, and admin products from product_catalogue, reverse-maps their categories, and locks manual CHA edits.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" variant="outlined" disabled={syncBusy} onClick={previewInboundBatch}>
+                    Preview Inbound Batch
+                  </Button>
+                  {inboundPreview &&
+                    inboundPreview.new_count + inboundPreview.modified_count > 0 && (
+                      <Button size="sm" color="blue" disabled={syncBusy} onClick={approveInboundBatch}>
+                        Approve & Capture Batch ({inboundPreview.new_count + inboundPreview.modified_count})
+                      </Button>
+                    )}
+                </div>
+                {inboundPreview && (
+                  <div className="rounded border border-gray-200 bg-gray-50 p-3 text-xs space-y-1">
+                    <div>
+                      Scanned: <strong>{inboundPreview.scanned}</strong> · New:{" "}
+                      <strong className="text-blue-700">{inboundPreview.new_count}</strong> · Modified:{" "}
+                      <strong className="text-amber-700">{inboundPreview.modified_count}</strong> · Unchanged:{" "}
+                      <strong>{inboundPreview.unchanged_count}</strong>
+                    </div>
+                    {inboundPreview.new_sample?.length > 0 && (
+                      <div className="pt-1">
+                        <strong>New / Offline sample:</strong>
+                        <ul className="list-disc pl-4">
+                          {inboundPreview.new_sample.slice(0, 5).map((item) => (
+                            <li key={item.catalogue_id}>
+                              CHA #{item.catalogue_id} {item.name} ({item.source_kind}) → HBD Cat{" "}
+                              {item.mapped_hbd_category_id ? `#${item.mapped_hbd_category_id}` : "Unaligned"}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </CardBody>
+            </Card>
+          </div>
+        </div>
       )}
     </div>
   );
