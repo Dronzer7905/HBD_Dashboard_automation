@@ -30,7 +30,7 @@ import {
   BellAlertIcon,
   ServerStackIcon,
 } from "@heroicons/react/24/solid";
-import axios from "axios";
+import api from "../../configs/api";
 
 export default function SyncControlCenter() {
   const [activeTab, setActiveTab] = useState("staged");
@@ -39,17 +39,17 @@ export default function SyncControlCenter() {
   const [alerts, setAlerts] = useState([]);
   const [logs, setLogs] = useState([]);
   const [trackedListings, setTrackedListings] = useState([]);
+  const [trackedProducts, setTrackedProducts] = useState([]);
+  const [trackedProductsTotal, setTrackedProductsTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [approvalModalOpen, setApprovalModalOpen] = useState(false);
   const [confirmInput, setConfirmInput] = useState("");
   const [actionMessage, setActionMessage] = useState(null);
 
-  const API_BASE = import.meta.env.VITE_API_URL ? `${import.meta.env.VITE_API_URL}/api/sync-control` : "/api/sync-control";
-
   const fetchOverview = async () => {
     try {
-      const res = await axios.get(`${API_BASE}/overview`);
-      if (res.data?.status === "success") {
+      const res = await api.get("/sync-control/overview");
+      if (res.data?.status === "success" || res.data?.status === "degraded") {
         setOverview(res.data.data);
       }
     } catch (err) {
@@ -59,8 +59,8 @@ export default function SyncControlCenter() {
 
   const fetchStaged = async () => {
     try {
-      const res = await axios.get(`${API_BASE}/staged?limit=50`);
-      if (res.data?.status === "success") {
+      const res = await api.get("/sync-control/staged?limit=50");
+      if (res.data?.status === "success" || res.data?.status === "degraded") {
         setStagedItems(res.data.data.items || []);
       }
     } catch (err) {
@@ -70,8 +70,8 @@ export default function SyncControlCenter() {
 
   const fetchAlerts = async () => {
     try {
-      const res = await axios.get(`${API_BASE}/alerts`);
-      if (res.data?.status === "success") {
+      const res = await api.get("/sync-control/alerts");
+      if (res.data?.status === "success" || res.data?.status === "degraded") {
         setAlerts(res.data.data || []);
       }
     } catch (err) {
@@ -81,8 +81,8 @@ export default function SyncControlCenter() {
 
   const fetchLogs = async () => {
     try {
-      const res = await axios.get(`${API_BASE}/logs`);
-      if (res.data?.status === "success") {
+      const res = await api.get("/sync-control/logs");
+      if (res.data?.status === "success" || res.data?.status === "degraded") {
         setLogs(res.data.data || []);
       }
     } catch (err) {
@@ -92,8 +92,8 @@ export default function SyncControlCenter() {
 
   const fetchTracked = async () => {
     try {
-      const res = await axios.get(`${API_BASE}/tracked-listings`);
-      if (res.data?.status === "success") {
+      const res = await api.get("/sync-control/tracked-listings");
+      if (res.data?.status === "success" || res.data?.status === "degraded") {
         setTrackedListings(res.data.data || []);
       }
     } catch (err) {
@@ -101,9 +101,28 @@ export default function SyncControlCenter() {
     }
   };
 
+  const fetchTrackedProducts = async () => {
+    try {
+      const res = await api.get("/sync-control/tracked-products?limit=200");
+      if (res.data?.status === "success" || res.data?.status === "degraded") {
+        setTrackedProducts(res.data.data?.items || []);
+        setTrackedProductsTotal(res.data.data?.total || 0);
+      }
+    } catch (err) {
+      console.error("Failed to load tracked products", err);
+    }
+  };
+
   const reloadAll = async () => {
     setLoading(true);
-    await Promise.all([fetchOverview(), fetchStaged(), fetchAlerts(), fetchLogs(), fetchTracked()]);
+    await Promise.all([
+      fetchOverview(),
+      fetchStaged(),
+      fetchAlerts(),
+      fetchLogs(),
+      fetchTracked(),
+      fetchTrackedProducts(),
+    ]);
     setLoading(false);
   };
 
@@ -119,9 +138,10 @@ export default function SyncControlCenter() {
       return;
     }
     try {
-      const res = await axios.post(`${API_BASE}/approve-batch`, {
+      const res = await api.post("/sync-control/approve-batch", {
         confirm_text: confirmInput,
         approved_by: "Lead Admin",
+        user_id: 1,
       });
       if (res.data?.status === "success") {
         setActionMessage({
@@ -198,10 +218,10 @@ export default function SyncControlCenter() {
               CityHangaround Total Listings
             </Typography>
             <Typography variant="h4" color="blue-gray" className="mt-1 font-bold">
-              {overview?.cha_total_pages?.toLocaleString() || "247,581"}
+              {overview?.cha_total_pages != null ? overview.cha_total_pages.toLocaleString("en-US") : "—"}
             </Typography>
             <div className="mt-2 flex items-center gap-1 text-xs text-green-600 font-semibold">
-              <CheckCircleIcon className="h-4 w-4" /> Physical Duplicates: 0 (Purged)
+              <CheckCircleIcon className="h-4 w-4" /> Catalog Items: {(overview?.cha_total_catalog_items ?? 0).toLocaleString("en-US")}
             </div>
           </CardBody>
         </Card>
@@ -209,13 +229,13 @@ export default function SyncControlCenter() {
         <Card className="border border-blue-gray-100 shadow-sm">
           <CardBody className="p-4">
             <Typography variant="small" className="font-medium text-blue-gray-600">
-              Synced & Tracked
+              Synced & Tracked Listings
             </Typography>
             <Typography variant="h4" color="indigo" className="mt-1 font-bold">
-              {overview?.total_tracked || 2}
+              {(overview?.total_tracked ?? trackedListings.length).toLocaleString("en-US")}
             </Typography>
             <div className="mt-2 flex items-center gap-1 text-xs text-indigo-600">
-              <ShieldCheckIcon className="h-4 w-4" /> Linked to ankit@gmail.com
+              <ShieldCheckIcon className="h-4 w-4" /> Default: {overview?.default_admin_email || "cityhangaround@gmail.com"}
             </div>
           </CardBody>
         </Card>
@@ -226,7 +246,7 @@ export default function SyncControlCenter() {
               Locked by User Edits
             </Typography>
             <Typography variant="h4" color="orange" className="mt-1 font-bold">
-              {overview?.locked_by_user_edits || 1}
+              {(overview?.locked_by_user_edits ?? 0).toLocaleString("en-US")}
             </Typography>
             <div className="mt-2 flex items-center gap-1 text-xs text-orange-700">
               <LockClosedIcon className="h-4 w-4" /> Forward Overwrite Blocked
@@ -237,13 +257,13 @@ export default function SyncControlCenter() {
         <Card className="border border-blue-gray-100 shadow-sm">
           <CardBody className="p-4">
             <Typography variant="small" className="font-medium text-blue-gray-600">
-              Staged Awaiting Approval
+              Synced Catalog Products
             </Typography>
             <Typography variant="h4" color="purple" className="mt-1 font-bold">
-              {overview?.staged_pages_count?.toLocaleString() || "10,000"}
+              {(overview?.total_tracked_products ?? trackedProductsTotal).toLocaleString("en-US")}
             </Typography>
             <div className="mt-2 flex items-center gap-1 text-xs text-purple-700">
-              <EyeIcon className="h-4 w-4" /> Validated in Dry-Run
+              <EyeIcon className="h-4 w-4" /> Live Suggested Bridge Active
             </div>
           </CardBody>
         </Card>
@@ -253,11 +273,11 @@ export default function SyncControlCenter() {
             <Typography variant="small" className="font-medium text-blue-gray-600">
               Dead-Letter Queue
             </Typography>
-            <Typography variant="h4" color="green" className="mt-1 font-bold">
-              {overview?.dead_letter_error_count || 0}
+            <Typography variant="h4" color={(overview?.dead_letter_error_count ?? 0) > 0 ? "amber" : "green"} className="mt-1 font-bold">
+              {(overview?.dead_letter_error_count ?? 0).toLocaleString("en-US")}
             </Typography>
-            <div className="mt-2 flex items-center gap-1 text-xs text-green-600">
-              <CheckCircleIcon className="h-4 w-4" /> 0 Critical Errors
+            <div className="mt-2 flex items-center gap-1 text-xs text-blue-gray-700">
+              <CheckCircleIcon className="h-4 w-4" /> Staged: {(overview?.staged_pages_count ?? 0).toLocaleString("en-US")}
             </div>
           </CardBody>
         </Card>
@@ -292,13 +312,19 @@ export default function SyncControlCenter() {
               <Tab value="staged" onClick={() => setActiveTab("staged")}>
                 <div className="flex items-center gap-2 font-semibold">
                   <ServerStackIcon className="h-4 w-4" />
-                  Staged Batch ({overview?.staged_pages_count?.toLocaleString() || "10,000"})
+                  Staged Batch ({(overview?.staged_pages_count ?? 0).toLocaleString("en-US")})
                 </div>
               </Tab>
               <Tab value="tracked" onClick={() => setActiveTab("tracked")}>
                 <div className="flex items-center gap-2 font-semibold">
                   <ShieldCheckIcon className="h-4 w-4" />
-                  Tracked Listings & Locks ({trackedListings.length})
+                  Tracked Listings ({trackedListings.length})
+                </div>
+              </Tab>
+              <Tab value="products" onClick={() => setActiveTab("products")}>
+                <div className="flex items-center gap-2 font-semibold">
+                  <CheckCircleIcon className="h-4 w-4 text-purple-600" />
+                  Synced Products ({(overview?.total_tracked_products ?? trackedProductsTotal).toLocaleString("en-US")})
                 </div>
               </Tab>
               <Tab value="alerts" onClick={() => setActiveTab("alerts")}>
@@ -390,7 +416,7 @@ export default function SyncControlCenter() {
                           <td className="p-3 font-mono font-bold text-indigo-700">{t.cha_page_id}</td>
                           <td className="p-3 font-medium text-blue-gray-900">{t.title}</td>
                           <td className="p-3 font-mono text-xs text-gray-600">
-                            ankit@gmail.com (ID: {t.user_id})
+                            {t.user_email || (t.user_id === 1 ? "cityhangaround@gmail.com" : t.user_id === 888 ? "ankit@gmail.com" : `user:${t.user_id}`)} (ID: {t.user_id})
                           </td>
                           <td className="p-3">
                             <Chip size="sm" variant="ghost" color="amber" value={t.ownership_status} />
@@ -411,6 +437,49 @@ export default function SyncControlCenter() {
                           </td>
                         </tr>
                       ))}
+                    </tbody>
+                  </table>
+                </div>
+              </TabPanel>
+
+              {/* TAB 2B: SYNCED CATALOG PRODUCTS */}
+              <TabPanel value="products" className="px-0 py-4">
+                <div className="mb-3 text-xs text-gray-600">
+                  Showing latest {trackedProducts.length} of {trackedProductsTotal.toLocaleString("en-US")} synced products in <code>gold_mart.synced_catalog_items</code>.
+                </div>
+                <div className="overflow-x-auto rounded-lg border border-blue-gray-100">
+                  <table className="w-full min-w-max table-auto text-left text-sm">
+                    <thead>
+                      <tr className="bg-blue-gray-50/50 text-blue-gray-700">
+                        <th className="p-3 font-semibold">CHA Item ID</th>
+                        <th className="p-3 font-semibold">Source Product ID</th>
+                        <th className="p-3 font-semibold">Product Name Key</th>
+                        <th className="p-3 font-semibold">CHA Category ID</th>
+                        <th className="p-3 font-semibold">Status</th>
+                        <th className="p-3 font-semibold">Last Synced</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-blue-gray-50">
+                      {trackedProducts.length === 0 ? (
+                        <tr>
+                          <td colSpan="6" className="p-6 text-center text-gray-500">
+                            No synced catalog products recorded yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        trackedProducts.map((p) => (
+                          <tr key={p.sync_id} className="hover:bg-blue-gray-50/20">
+                            <td className="p-3 font-mono font-bold text-purple-700">{p.cha_catalog_item_id}</td>
+                            <td className="p-3 font-mono text-xs text-blue-600">{p.source_product_id ?? "—"}</td>
+                            <td className="p-3 font-medium text-blue-gray-900 max-w-md truncate">{p.name_key}</td>
+                            <td className="p-3 font-mono text-xs">{p.category_id}{p.subcategory_id ? ` / ${p.subcategory_id}` : ""}</td>
+                            <td className="p-3"><Chip size="sm" variant="ghost" color="green" value={p.status || "Active"} /></td>
+                            <td className="p-3 text-xs text-gray-500">
+                              {p.last_synced_at ? new Date(p.last_synced_at).toLocaleString() : "—"}
+                            </td>
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -469,6 +538,7 @@ export default function SyncControlCenter() {
                         <th className="p-3 font-semibold">Target Table</th>
                         <th className="p-3 font-semibold">Total Staged</th>
                         <th className="p-3 font-semibold">Total Valid</th>
+                        <th className="p-3 font-semibold">Total Synced</th>
                         <th className="p-3 font-semibold">Status</th>
                         <th className="p-3 font-semibold">Finished At</th>
                       </tr>
@@ -481,11 +551,12 @@ export default function SyncControlCenter() {
                           <td className="p-3 font-mono text-xs">{l.target_table}</td>
                           <td className="p-3">{l.total_staged?.toLocaleString()}</td>
                           <td className="p-3 font-bold text-green-700">{l.total_valid?.toLocaleString()}</td>
+                          <td className="p-3 font-bold text-indigo-700">{(l.total_synced ?? 0).toLocaleString()}</td>
                           <td className="p-3">
-                            <Chip size="sm" variant="ghost" color="green" value={l.status} />
+                            <Chip size="sm" variant="ghost" color={l.status === "COMPLETED" ? "green" : "amber"} value={l.status} />
                           </td>
                           <td className="p-3 text-xs text-gray-500">
-                            {new Date(l.finished_at).toLocaleString()}
+                            {l.finished_at ? new Date(l.finished_at).toLocaleString() : "—"}
                           </td>
                         </tr>
                       ))}

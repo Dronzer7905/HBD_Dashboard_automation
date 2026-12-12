@@ -41,6 +41,20 @@ function StatusBadge({ status }) {
       </span>
     );
   }
+  if (status === "MISSING_OR_NOISE") {
+    return (
+      <span className="inline-flex items-center rounded-full border border-gray-200 bg-gray-100 px-2.5 py-0.5 text-xs font-semibold text-gray-700">
+        Missing / Noise
+      </span>
+    );
+  }
+  if (status === "UNMAPPED_VALID_CAT") {
+    return (
+      <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+        Needs Mapping
+      </span>
+    );
+  }
   return (
     <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
       CHA Unmapped
@@ -77,6 +91,7 @@ export default function CategoryCoverageTabs() {
   const [listError, setListError] = useState("");
   const [listQuery, setListQuery] = useState({
     page: 1,
+    source: "listing_master",
     search: "",
     group_by: "category",
     status: "all",
@@ -124,6 +139,7 @@ export default function CategoryCoverageTabs() {
           params: {
             page: q.page,
             limit: PAGE_SIZE,
+            source: q.source,
             group_by: q.group_by,
             status: q.status,
             search: q.search || undefined,
@@ -452,7 +468,9 @@ export default function CategoryCoverageTabs() {
                 </p>
               </div>
               <div className="rounded-xl border border-red-200 bg-red-50/40 p-4 shadow-xs">
-                <p className="text-xs font-semibold uppercase text-red-700">Unmapped Listings</p>
+                <p className="text-xs font-semibold uppercase text-red-700">
+                  {listQuery.source === "listing_master" ? "Missing / Noise" : "Unmapped Listings"}
+                </p>
                 <p className="mt-1 text-2xl font-extrabold text-red-900">
                   {formatNumber(listSummary.unmapped_listings)}
                 </p>
@@ -461,7 +479,7 @@ export default function CategoryCoverageTabs() {
                   onClick={() => setListQuery((q) => ({ ...q, page: 1, status: "unmapped" }))}
                   className="mt-1 text-xs font-bold text-red-700 underline"
                 >
-                  Filter unmapped only
+                  {listQuery.source === "listing_master" ? "Filter missing/noise" : "Filter unmapped only"}
                 </button>
               </div>
               <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-4 shadow-xs">
@@ -493,12 +511,24 @@ export default function CategoryCoverageTabs() {
                 className="min-w-[220px] flex-1 rounded-lg border border-blue-gray-200 px-3 py-2 text-sm"
               />
               <select
+                aria-label="Select listing data source"
+                value={listQuery.source}
+                onChange={(e) =>
+                  setListQuery((q) => ({ ...q, page: 1, source: e.target.value }))
+                }
+                className="rounded-lg border border-blue-gray-200 px-3 py-2 text-sm"
+              >
+                <option value="listing_master">Canonical Listing Master</option>
+                <option value="item_data">Raw item_data (Legacy)</option>
+              </select>
+              <select
                 aria-label="Group listing categories"
                 value={listQuery.group_by}
+                disabled={listQuery.source === "listing_master"}
                 onChange={(e) =>
                   setListQuery((q) => ({ ...q, page: 1, group_by: e.target.value }))
                 }
-                className="rounded-lg border border-blue-gray-200 px-3 py-2 text-sm"
+                className="rounded-lg border border-blue-gray-200 px-3 py-2 text-sm disabled:opacity-50"
               >
                 <option value="category">Group by Category</option>
                 <option value="subcategory">Group by Category + Subcategory</option>

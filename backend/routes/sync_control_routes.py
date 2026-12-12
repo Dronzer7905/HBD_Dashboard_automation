@@ -41,6 +41,14 @@ def get_sync_overview():
         """)
         synced_stats = dash_cur.fetchone()
 
+        # 1b. Local tracked catalog products in synced_catalog_items
+        dash_cur.execute("""
+            SELECT COUNT(*) as total_tracked_products
+            FROM gold_mart.synced_catalog_items;
+        """)
+        synced_prod_row = dash_cur.fetchone()
+        total_tracked_products = synced_prod_row['total_tracked_products'] if synced_prod_row else 0
+
         # 2. Staged pending approval + breakdown
         dash_cur.execute("""
             SELECT 
@@ -61,12 +69,15 @@ def get_sync_overview():
 
         # 4. CityHangaround live health check (optional / graceful fallback)
         cha_online = False
-        cha_total_pages = 247581
+        cha_total_pages = 0
+        cha_total_catalog_items = 0
         try:
             cha_conn = get_cha_conn()
             cha_cur = cha_conn.cursor()
             cha_cur.execute("SELECT COUNT(*) FROM public.pages;")
             cha_total_pages = cha_cur.fetchone()[0]
+            cha_cur.execute("SELECT COUNT(*) FROM public.catalog_items;")
+            cha_total_catalog_items = cha_cur.fetchone()[0]
             cha_online = True
             cha_conn.close()
         except Exception:
@@ -81,7 +92,11 @@ def get_sync_overview():
                 "dash_database_online": True,
                 "cha_database_online": cha_online,
                 "cha_total_pages": cha_total_pages,
+                "cha_total_catalog_items": cha_total_catalog_items,
+                "default_admin_email": "cityhangaround@gmail.com",
+                "default_admin_user_id": 1,
                 "total_tracked": synced_stats['total_tracked'] if synced_stats else 0,
+                "total_tracked_products": total_tracked_products,
                 "locked_by_user_edits": synced_stats['locked_user_edits'] if synced_stats else 0,
                 "claimed_count": synced_stats['claimed_count'] if synced_stats else 0,
                 "auto_sync_protected": synced_stats['auto_sync_protected'] if synced_stats else 0,
@@ -148,7 +163,10 @@ def get_staged_pages():
         cur.execute(query, tuple(params))
         rows = cur.fetchall()
 
-        cur.execute("SELECT COUNT(*) as cnt FROM gold_mart.staged_pages;")
+        if status_filter != 'ALL':
+            cur.execute("SELECT COUNT(*) as cnt FROM gold_mart.staged_pages WHERE validation_status = %s;", (status_filter,))
+        else:
+            cur.execute("SELECT COUNT(*) as cnt FROM gold_mart.staged_pages;")
         total_count = cur.fetchone()['cnt']
         conn.close()
 
@@ -225,7 +243,12 @@ def get_tracked_listings():
         cur.execute("""
             SELECT 
                 sync_id, source_id, cha_page_id, title, item_slug, 
-                category_id, user_id, claim_status, ownership_status, 
+                category_id, user_id,
+                CASE WHEN user_id = 1 THEN 'cityhangaround@gmail.com'
+                     WHEN user_id = 888 THEN 'ankit@gmail.com'
+                     ELSE 'user:' || COALESCE(user_id::text, 'unknown')
+                END AS user_email,
+                claim_status, ownership_status, 
                 is_manually_edited, locked_fields, protection_status, 
                 last_pushed_at, last_cha_updated_at, sync_direction
             FROM gold_mart.synced_pages
@@ -237,6 +260,32 @@ def get_tracked_listings():
         return jsonify({"status": "success", "data": listings})
     except psycopg2.OperationalError:
         return jsonify({"status": "degraded", "data": []}), 200
+    except Exception as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+@sync_control_bp.route('/tracked-products', methods=['GET'])
+def get_tracked_products():
+    """Returns recently synced catalog products from gold_mart.synced_catalog_items."""
+    limit = max(1, min(int(request.args.get('limit', 100)), 500))
+    offset = max(0, int(request.args.get('offset', 0)))
+    try:
+        conn = get_dash_conn()
+        cur = conn.cursor(cursor_factory=RealDictCursor)
+        cur.execute("""
+            SELECT
+                sync_id, source_product_id, cha_catalog_item_id, type, name_key,
+                slug, category_id, subcategory_id, status, last_synced_at
+            FROM gold_mart.synced_catalog_items
+            ORDER BY sync_id DESC
+            LIMIT %s OFFSET %s;
+        """, (limit, offset))
+        products = cur.fetchall()
+        cur.execute("SELECT COUNT(*) as cnt FROM gold_mart.synced_catalog_items;")
+        total = cur.fetchone()['cnt']
+        conn.close()
+        return jsonify({"status": "success", "data": {"items": products, "total": total, "limit": limit, "offset": offset}})
+    except psycopg2.OperationalError:
+        return jsonify({"status": "degraded", "data": {"items": [], "total": 0, "limit": limit, "offset": offset}}), 200
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
 
@@ -261,7 +310,7 @@ def approve_and_execute_batch():
         from two_way_sync import push_forward_sync_batch, pull_two_way_reverse_sync
         
         batch_size = int(body.get('batch_size', 100))
-        target_user = int(body.get('user_id', 888))
+        target_user = int(body.get('user_id', 1))
         
         # 1. Push forward verified batch
         push_result = push_forward_sync_batch(limit=batch_size, user_id=target_user)

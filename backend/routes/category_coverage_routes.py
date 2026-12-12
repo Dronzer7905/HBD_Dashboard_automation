@@ -298,34 +298,56 @@ def get_product_category_coverage():
         return jsonify({"status": "error", "message": f"Failed to load product category coverage: {exc}"}), 500
 
 
-def _compute_listing_summary():
-    cache_key = ("listing_summary",)
+def _compute_listing_summary(source: str = "listing_master"):
+    cache_key = ("listing_summary", source)
     cached = _cache_get(cache_key)
     if cached is not None:
         return cached
 
-    sql = text("""
-        SELECT
-            COUNT(*) AS total_listings,
-            COUNT(*) FILTER (WHERE NULLIF(TRIM(COALESCE(idata.category, '')), '') IS NOT NULL) AS with_raw_category,
-            COUNT(*) FILTER (WHERE NULLIF(TRIM(COALESCE(idata.category, '')), '') IS NULL) AS unmapped_listings,
-            COUNT(*) FILTER (WHERE cc.cha_category_id IS NOT NULL) AS cha_mapped_listings,
-            COUNT(DISTINCT COALESCE(NULLIF(TRIM(idata.category), ''), 'UNMAPPED')) AS total_categories
-        FROM public.item_data idata
-        LEFT JOIN ref_cha.category_crosswalk cc
-          ON idata.category = cc.raw_category_string;
-    """)
-    row = db.session.execute(sql).fetchone()
-    total_listings = int(row[0] or 0)
-    with_raw_category = int(row[1] or 0)
-    unmapped_listings = int(row[2] or 0)
-    cha_mapped_listings = int(row[3] or 0)
-    total_categories = int(row[4] or 0)
+    if source == "listing_master":
+        sql = text("""
+            SELECT
+                COUNT(*) AS total_listings,
+                COUNT(*) FILTER (WHERE category_status <> 'MISSING_OR_NOISE') AS with_raw_category,
+                COUNT(*) FILTER (WHERE category_status = 'MISSING_OR_NOISE') AS unmapped_listings,
+                COUNT(*) FILTER (WHERE category_status = 'CHA_MAPPED') AS cha_mapped_listings,
+                COUNT(DISTINCT COALESCE(NULLIF(TRIM(cleaned_category), ''), NULLIF(TRIM(raw_category), ''), 'MISSING_OR_NOISE')) AS total_categories,
+                COUNT(*) FILTER (WHERE category_status = 'UNMAPPED_VALID_CAT') AS unmapped_valid_cat_listings
+            FROM gold_mart.listing_master;
+        """)
+        row = db.session.execute(sql).fetchone()
+        total_listings = int(row[0] or 0)
+        with_raw_category = int(row[1] or 0)
+        unmapped_listings = int(row[2] or 0)
+        cha_mapped_listings = int(row[3] or 0)
+        total_categories = int(row[4] or 0)
+        unmapped_valid_cat = int(row[5] or 0)
+    else:
+        sql = text("""
+            SELECT
+                COUNT(*) AS total_listings,
+                COUNT(*) FILTER (WHERE NULLIF(TRIM(COALESCE(idata.category, '')), '') IS NOT NULL) AS with_raw_category,
+                COUNT(*) FILTER (WHERE NULLIF(TRIM(COALESCE(idata.category, '')), '') IS NULL) AS unmapped_listings,
+                COUNT(*) FILTER (WHERE cc.cha_category_id IS NOT NULL) AS cha_mapped_listings,
+                COUNT(DISTINCT COALESCE(NULLIF(TRIM(idata.category), ''), 'UNMAPPED')) AS total_categories
+            FROM public.item_data idata
+            LEFT JOIN ref_cha.category_crosswalk cc
+              ON idata.category = cc.raw_category_string;
+        """)
+        row = db.session.execute(sql).fetchone()
+        total_listings = int(row[0] or 0)
+        with_raw_category = int(row[1] or 0)
+        unmapped_listings = int(row[2] or 0)
+        cha_mapped_listings = int(row[3] or 0)
+        total_categories = int(row[4] or 0)
+        unmapped_valid_cat = max(0, with_raw_category - cha_mapped_listings)
 
     summary = {
+        "source": source,
         "total_listings": total_listings,
         "with_raw_category": with_raw_category,
         "unmapped_listings": unmapped_listings,
+        "unmapped_valid_cat_listings": unmapped_valid_cat,
         "cha_mapped_listings": cha_mapped_listings,
         "cha_unmapped_listings": max(0, total_listings - cha_mapped_listings),
         "coverage_percent": round((with_raw_category / total_listings) * 100, 2) if total_listings else 0.0,
@@ -339,6 +361,9 @@ def _compute_listing_summary():
 @category_coverage_bp.route("/listings", methods=["GET"], strict_slashes=False)
 def get_listing_category_coverage():
     """Return category-wise business listing counts, unmapped totals, and CHA crosswalk coverage."""
+    source = (request.args.get("source") or "listing_master").strip().lower()
+    if source not in ("listing_master", "item_data"):
+        source = "listing_master"
     group_by = (request.args.get("group_by") or "category").strip().lower()
     status_filter = (request.args.get("status") or "all").strip().lower()
     search = (request.args.get("search") or "").strip()
@@ -352,44 +377,129 @@ def get_listing_category_coverage():
         _COVERAGE_CACHE.clear()
 
     try:
-        summary = _compute_listing_summary()
+        summary = _compute_listing_summary(source)
 
         where_clauses = ["1=1"]
         params = {"limit": limit, "offset": (page - 1) * limit}
 
-        if status_filter == "unmapped":
-            where_clauses.append("NULLIF(TRIM(COALESCE(idata.category, '')), '') IS NULL")
-        elif status_filter == "mapped":
-            where_clauses.append("NULLIF(TRIM(COALESCE(idata.category, '')), '') IS NOT NULL")
-        elif status_filter == "cha_mapped":
-            where_clauses.append("cc.cha_category_id IS NOT NULL")
-        elif status_filter == "cha_unmapped":
-            where_clauses.append("cc.cha_category_id IS NULL")
+        if source == "listing_master":
+            if status_filter == "unmapped":
+                where_clauses.append("lm.category_status = 'MISSING_OR_NOISE'")
+            elif status_filter == "mapped":
+                where_clauses.append("lm.category_status <> 'MISSING_OR_NOISE'")
+            elif status_filter == "cha_mapped":
+                where_clauses.append("lm.category_status = 'CHA_MAPPED'")
+            elif status_filter == "cha_unmapped":
+                where_clauses.append("lm.category_status <> 'CHA_MAPPED'")
 
-        if search:
-            where_clauses.append(
-                "(COALESCE(idata.category, '') ILIKE :search "
-                "OR COALESCE(idata.sub_category, '') ILIKE :search "
-                "OR COALESCE(cc.cleaned_category_name, '') ILIKE :search "
-                "OR COALESCE(cc.cha_category_name, '') ILIKE :search)"
+            if search:
+                where_clauses.append(
+                    "(COALESCE(lm.raw_category, '') ILIKE :search "
+                    "OR COALESCE(lm.cleaned_category, '') ILIKE :search "
+                    "OR COALESCE(lm.cha_category_name, '') ILIKE :search)"
+                )
+                params["search"] = f"%{search}%"
+
+            where_sql = " AND ".join(where_clauses)
+            order_expr = (
+                "listing_count"
+                if sort_by == "listing_count"
+                else "LOWER(COALESCE(NULLIF(TRIM(lm.cleaned_category), ''), NULLIF(TRIM(lm.raw_category), ''), 'MISSING_OR_NOISE'))"
             )
-            params["search"] = f"%{search}%"
 
-        where_sql = " AND ".join(where_clauses)
-        sub_select = (
-            "COALESCE(NULLIF(TRIM(idata.sub_category), ''), '')"
-            if group_by == "subcategory"
-            else "''"
-        )
-        group_cols = (
-            "1, 2, 3, 4, 5, 6, 7"
-            if group_by == "subcategory"
-            else "1, 2, 3, 4, 5, 6, 7"
-        )
-        order_expr = LISTING_SORT_FIELDS.get(sort_by, LISTING_SORT_FIELDS["listing_count"])
+            count_sql = text(f"""
+                SELECT COUNT(*) FROM (
+                    SELECT
+                        COALESCE(NULLIF(TRIM(lm.cleaned_category), ''), NULLIF(TRIM(lm.raw_category), ''), 'MISSING_OR_NOISE') AS cleaned_cat,
+                        lm.cha_category_id,
+                        lm.cha_category_name,
+                        lm.category_status
+                    FROM gold_mart.listing_master lm
+                    WHERE {where_sql}
+                    GROUP BY 1, 2, 3, 4
+                ) sub;
+            """)
+            total_items = int(db.session.execute(count_sql, params).scalar() or 0)
 
-        count_sql = text(f"""
-            SELECT COUNT(*) FROM (
+            rows_sql = text(f"""
+                SELECT
+                    COALESCE(NULLIF(TRIM(lm.cleaned_category), ''), NULLIF(TRIM(lm.raw_category), ''), 'MISSING_OR_NOISE') AS cleaned_cat,
+                    '' AS sub_category,
+                    COALESCE(NULLIF(TRIM(lm.cleaned_category), ''), NULLIF(TRIM(lm.raw_category), ''), 'MISSING_OR_NOISE') AS cleaned_category_name,
+                    lm.cha_category_id,
+                    lm.cha_category_name,
+                    lm.category_status,
+                    COUNT(*) AS listing_count
+                FROM gold_mart.listing_master lm
+                WHERE {where_sql}
+                GROUP BY 1, 2, 3, 4, 5, 6
+                ORDER BY {order_expr} {sort_dir}, cleaned_cat ASC
+                LIMIT :limit OFFSET :offset;
+            """)
+            rows = db.session.execute(rows_sql, params).fetchall()
+
+            items = [
+                {
+                    "raw_category": r[0],
+                    "sub_category": r[1],
+                    "cleaned_category_name": r[2] if r[5] != "MISSING_OR_NOISE" else None,
+                    "cha_category_id": r[3],
+                    "cha_category_name": r[4],
+                    "match_type": "CANONICAL_MASTER",
+                    "confidence_score": 100 if r[5] == "CHA_MAPPED" else None,
+                    "listing_count": int(r[6] or 0),
+                    "status": r[5],
+                }
+                for r in rows
+            ]
+        else:
+            if status_filter == "unmapped":
+                where_clauses.append("NULLIF(TRIM(COALESCE(idata.category, '')), '') IS NULL")
+            elif status_filter == "mapped":
+                where_clauses.append("NULLIF(TRIM(COALESCE(idata.category, '')), '') IS NOT NULL")
+            elif status_filter == "cha_mapped":
+                where_clauses.append("cc.cha_category_id IS NOT NULL")
+            elif status_filter == "cha_unmapped":
+                where_clauses.append("cc.cha_category_id IS NULL")
+
+            if search:
+                where_clauses.append(
+                    "(COALESCE(idata.category, '') ILIKE :search "
+                    "OR COALESCE(idata.sub_category, '') ILIKE :search "
+                    "OR COALESCE(cc.cleaned_category_name, '') ILIKE :search "
+                    "OR COALESCE(cc.cha_category_name, '') ILIKE :search)"
+                )
+                params["search"] = f"%{search}%"
+
+            where_sql = " AND ".join(where_clauses)
+            sub_select = (
+                "COALESCE(NULLIF(TRIM(idata.sub_category), ''), '')"
+                if group_by == "subcategory"
+                else "''"
+            )
+            group_cols = "1, 2, 3, 4, 5, 6, 7"
+            order_expr = LISTING_SORT_FIELDS.get(sort_by, LISTING_SORT_FIELDS["listing_count"])
+
+            count_sql = text(f"""
+                SELECT COUNT(*) FROM (
+                    SELECT
+                        COALESCE(NULLIF(TRIM(idata.category), ''), 'UNMAPPED') AS raw_category,
+                        {sub_select} AS sub_category,
+                        cc.cleaned_category_name,
+                        cc.cha_category_id,
+                        cc.cha_category_name,
+                        cc.match_type,
+                        cc.confidence_score
+                    FROM public.item_data idata
+                    LEFT JOIN ref_cha.category_crosswalk cc
+                      ON idata.category = cc.raw_category_string
+                    WHERE {where_sql}
+                    GROUP BY {group_cols}
+                ) sub;
+            """)
+            total_items = int(db.session.execute(count_sql, params).scalar() or 0)
+
+            rows_sql = text(f"""
                 SELECT
                     COALESCE(NULLIF(TRIM(idata.category), ''), 'UNMAPPED') AS raw_category,
                     {sub_select} AS sub_category,
@@ -397,62 +507,45 @@ def get_listing_category_coverage():
                     cc.cha_category_id,
                     cc.cha_category_name,
                     cc.match_type,
-                    cc.confidence_score
+                    cc.confidence_score,
+                    COUNT(*) AS listing_count
                 FROM public.item_data idata
                 LEFT JOIN ref_cha.category_crosswalk cc
                   ON idata.category = cc.raw_category_string
                 WHERE {where_sql}
                 GROUP BY {group_cols}
-            ) sub;
-        """)
-        total_items = int(db.session.execute(count_sql, params).scalar() or 0)
+                ORDER BY {order_expr} {sort_dir}, raw_category ASC
+                LIMIT :limit OFFSET :offset;
+            """)
+            rows = db.session.execute(rows_sql, params).fetchall()
 
-        rows_sql = text(f"""
-            SELECT
-                COALESCE(NULLIF(TRIM(idata.category), ''), 'UNMAPPED') AS raw_category,
-                {sub_select} AS sub_category,
-                cc.cleaned_category_name,
-                cc.cha_category_id,
-                cc.cha_category_name,
-                cc.match_type,
-                cc.confidence_score,
-                COUNT(*) AS listing_count
-            FROM public.item_data idata
-            LEFT JOIN ref_cha.category_crosswalk cc
-              ON idata.category = cc.raw_category_string
-            WHERE {where_sql}
-            GROUP BY {group_cols}
-            ORDER BY {order_expr} {sort_dir}, raw_category ASC
-            LIMIT :limit OFFSET :offset;
-        """)
-        rows = db.session.execute(rows_sql, params).fetchall()
+            items = []
+            for r in rows:
+                raw_cat = r[0]
+                cha_id = r[3]
+                if raw_cat == "UNMAPPED":
+                    row_status = "UNMAPPED"
+                elif cha_id is not None:
+                    row_status = "CHA_MAPPED"
+                else:
+                    row_status = "CHA_UNMAPPED"
 
-        items = []
-        for r in rows:
-            raw_cat = r[0]
-            cha_id = r[3]
-            if raw_cat == "UNMAPPED":
-                row_status = "UNMAPPED"
-            elif cha_id is not None:
-                row_status = "CHA_MAPPED"
-            else:
-                row_status = "CHA_UNMAPPED"
-
-            items.append({
-                "raw_category": raw_cat,
-                "sub_category": r[1],
-                "cleaned_category_name": r[2] or (raw_cat if raw_cat != "UNMAPPED" else None),
-                "cha_category_id": cha_id,
-                "cha_category_name": r[4],
-                "match_type": r[5],
-                "confidence_score": r[6],
-                "listing_count": int(r[7] or 0),
-                "status": row_status,
-            })
+                items.append({
+                    "raw_category": raw_cat,
+                    "sub_category": r[1],
+                    "cleaned_category_name": r[2] or (raw_cat if raw_cat != "UNMAPPED" else None),
+                    "cha_category_id": cha_id,
+                    "cha_category_name": r[4],
+                    "match_type": r[5],
+                    "confidence_score": r[6],
+                    "listing_count": int(r[7] or 0),
+                    "status": row_status,
+                })
 
         return jsonify({
             "status": "success",
             "data": {
+                "source": source,
                 "group_by": "subcategory" if group_by == "subcategory" else "category",
                 "summary": summary,
                 "items": items,

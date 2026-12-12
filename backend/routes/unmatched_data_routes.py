@@ -13,22 +13,42 @@ def reconcile_review_records_present_in_active_tables():
     Pending unmatched review rows should point to records removed from active tables.
     If a rollback or manual restore put the row back, hide it from pending review.
     """
-    db.session.execute(text("""
-        UPDATE unmatched_data_review u
-        INNER JOIN master_table m ON u.row_id = m.id
-        SET u.correction_status = 'corrected'
-        WHERE u.correction_status = 'pending'
-          AND u.table_name = 'master_table'
-          AND u.row_id IS NOT NULL
-    """))
-    db.session.execute(text("""
-        UPDATE unmatched_data_review u
-        INNER JOIN product_master p ON u.row_id = p.id
-        SET u.correction_status = 'corrected'
-        WHERE u.correction_status = 'pending'
-          AND u.table_name = 'product_master'
-          AND u.row_id IS NOT NULL
-    """))
+    if db.engine.dialect.name == "postgresql":
+        db.session.execute(text("""
+            UPDATE unmatched_data_review u
+            SET correction_status = 'corrected'
+            FROM master_table m
+            WHERE u.row_id = m.id
+              AND u.correction_status = 'pending'
+              AND u.table_name = 'master_table'
+              AND u.row_id IS NOT NULL
+        """))
+        db.session.execute(text("""
+            UPDATE unmatched_data_review u
+            SET correction_status = 'corrected'
+            FROM product_master p
+            WHERE u.row_id = p.id
+              AND u.correction_status = 'pending'
+              AND u.table_name = 'product_master'
+              AND u.row_id IS NOT NULL
+        """))
+    else:
+        db.session.execute(text("""
+            UPDATE unmatched_data_review u
+            INNER JOIN master_table m ON u.row_id = m.id
+            SET u.correction_status = 'corrected'
+            WHERE u.correction_status = 'pending'
+              AND u.table_name = 'master_table'
+              AND u.row_id IS NOT NULL
+        """))
+        db.session.execute(text("""
+            UPDATE unmatched_data_review u
+            INNER JOIN product_master p ON u.row_id = p.id
+            SET u.correction_status = 'corrected'
+            WHERE u.correction_status = 'pending'
+              AND u.table_name = 'product_master'
+              AND u.row_id IS NOT NULL
+        """))
 
 def bulk_reintegrate_master_table_raw(row_datas):
     import json
@@ -58,24 +78,44 @@ def bulk_reintegrate_master_table_raw(row_datas):
     batch_size = 1000
     for i in range(0, len(params), batch_size):
         batch = params[i:i+batch_size]
-        db.session.execute(
-            text("""
-                INSERT INTO master_table (id, business_name, primary_phone, secondary_phone, other_phones, email, address, city, state, area, pincode)
-                VALUES (:id, :business_name, :primary_phone, :secondary_phone, :other_phones, :email, :address, :city, :state, :area, :pincode)
-                ON DUPLICATE KEY UPDATE
-                    business_name=VALUES(business_name),
-                    primary_phone=VALUES(primary_phone),
-                    secondary_phone=VALUES(secondary_phone),
-                    other_phones=VALUES(other_phones),
-                    email=VALUES(email),
-                    address=VALUES(address),
-                    city=VALUES(city),
-                    state=VALUES(state),
-                    area=VALUES(area),
-                    pincode=VALUES(pincode)
-            """),
-            batch
-        )
+        if db.engine.dialect.name == "postgresql":
+            db.session.execute(
+                text("""
+                    INSERT INTO master_table (id, business_name, primary_phone, secondary_phone, other_phones, email, address, city, state, area, pincode)
+                    VALUES (:id, :business_name, :primary_phone, :secondary_phone, :other_phones, :email, :address, :city, :state, :area, :pincode)
+                    ON CONFLICT (id) DO UPDATE SET
+                        business_name=EXCLUDED.business_name,
+                        primary_phone=EXCLUDED.primary_phone,
+                        secondary_phone=EXCLUDED.secondary_phone,
+                        other_phones=EXCLUDED.other_phones,
+                        email=EXCLUDED.email,
+                        address=EXCLUDED.address,
+                        city=EXCLUDED.city,
+                        state=EXCLUDED.state,
+                        area=EXCLUDED.area,
+                        pincode=EXCLUDED.pincode
+                """),
+                batch
+            )
+        else:
+            db.session.execute(
+                text("""
+                    INSERT INTO master_table (id, business_name, primary_phone, secondary_phone, other_phones, email, address, city, state, area, pincode)
+                    VALUES (:id, :business_name, :primary_phone, :secondary_phone, :other_phones, :email, :address, :city, :state, :area, :pincode)
+                    ON DUPLICATE KEY UPDATE
+                        business_name=VALUES(business_name),
+                        primary_phone=VALUES(primary_phone),
+                        secondary_phone=VALUES(secondary_phone),
+                        other_phones=VALUES(other_phones),
+                        email=VALUES(email),
+                        address=VALUES(address),
+                        city=VALUES(city),
+                        state=VALUES(state),
+                        area=VALUES(area),
+                        pincode=VALUES(pincode)
+                """),
+                batch
+            )
 
 def bulk_reintegrate_product_master_raw(row_datas):
     import json
@@ -103,22 +143,40 @@ def bulk_reintegrate_product_master_raw(row_datas):
     batch_size = 1000
     for i in range(0, len(params), batch_size):
         batch = params[i:i+batch_size]
-        db.session.execute(
-            text("""
-                INSERT INTO product_master (id, marketplace_name, asin, product_name, brand, category_name, sub_category_name, price, list_price)
-                VALUES (:id, :marketplace_name, :asin, :product_name, :brand, :category_name, :sub_category_name, :price, :list_price)
-                ON DUPLICATE KEY UPDATE
-                    marketplace_name=VALUES(marketplace_name),
-                    asin=VALUES(asin),
-                    product_name=VALUES(product_name),
-                    brand=VALUES(brand),
-                    category_name=VALUES(category_name),
-                    sub_category_name=VALUES(sub_category_name),
-                    price=VALUES(price),
-                    list_price=VALUES(list_price)
-            """),
-            batch
-        )
+        if db.engine.dialect.name == "postgresql":
+            db.session.execute(
+                text("""
+                    INSERT INTO product_master (id, marketplace_name, asin, product_name, brand, category_name, sub_category_name, price, list_price)
+                    VALUES (:id, :marketplace_name, :asin, :product_name, :brand, :category_name, :sub_category_name, :price, :list_price)
+                    ON CONFLICT (id) DO UPDATE SET
+                        marketplace_name=EXCLUDED.marketplace_name,
+                        asin=EXCLUDED.asin,
+                        product_name=EXCLUDED.product_name,
+                        brand=EXCLUDED.brand,
+                        category_name=EXCLUDED.category_name,
+                        sub_category_name=EXCLUDED.sub_category_name,
+                        price=EXCLUDED.price,
+                        list_price=EXCLUDED.list_price
+                """),
+                batch
+            )
+        else:
+            db.session.execute(
+                text("""
+                    INSERT INTO product_master (id, marketplace_name, asin, product_name, brand, category_name, sub_category_name, price, list_price)
+                    VALUES (:id, :marketplace_name, :asin, :product_name, :brand, :category_name, :sub_category_name, :price, :list_price)
+                    ON DUPLICATE KEY UPDATE
+                        marketplace_name=VALUES(marketplace_name),
+                        asin=VALUES(asin),
+                        product_name=VALUES(product_name),
+                        brand=VALUES(brand),
+                        category_name=VALUES(category_name),
+                        sub_category_name=VALUES(sub_category_name),
+                        price=VALUES(price),
+                        list_price=VALUES(list_price)
+                """),
+                batch
+            )
 
 def reintegrate_and_mark_corrected(review_record):
     import json
