@@ -1,5 +1,8 @@
 import json
 import logging
+import os
+
+import psycopg2
 
 from flask import Blueprint, jsonify, request
 from flask_jwt_extended import jwt_required
@@ -9,6 +12,10 @@ from extensions import db
 from services.product_master_service import (
     accept_offer,
     backfill_legacy_rows,
+)
+from services.product_catalogue_sync_service import (
+    capture_cha_catalogue_changes,
+    sync_product_master_to_catalogue,
 )
 
 product_master_bp = Blueprint("product_master_bp", __name__)
@@ -68,12 +75,30 @@ def _variant_row(row):
         "barcode": row.get("master_barcode", row.get("barcode")) or "",
         "product_category_id": row.get("product_category_id"),
         "category_path": row.get("category_path") or "",
+        "cha_product_category_id": row.get("cha_product_category_id"),
+        "cha_alignment_status": row.get("cha_alignment_status") or "unmapped",
         "offer_count": int(row.get("offer_count") or 0),
         "representative_offer": _offer_payload(row)
         if row.get("offer_id") is not None
         else None,
         "representative_reason": row.get("representative_reason") or "",
     }
+
+
+def _has_cha_alignment_table():
+    if db.engine.dialect.name == "postgresql":
+        return bool(
+            db.session.execute(
+                text("SELECT to_regclass('public.hbd_cha_category_alignment') IS NOT NULL")
+            ).scalar()
+        )
+    return bool(
+        db.session.execute(
+            text(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='hbd_cha_category_alignment'"
+            )
+        ).scalar()
+    )
 
 
 @product_master_bp.route("/variants", methods=["GET"], strict_slashes=False)
@@ -87,12 +112,17 @@ def fetch_product_variants():
             "product_category_id", type=int
         ) or request.args.get("category_id", type=int)
         platform = (request.args.get("platform") or "").strip().lower()
+        multi_offer = request.args.get("multi_offer", "").strip().lower() in {"1", "true", "yes"}
 
         clauses = []
         params = {
             "limit": limit,
             "offset": (page - 1) * limit,
         }
+        if multi_offer:
+            clauses.append(
+                "(SELECT COUNT(*) FROM product_master_offer mo WHERE mo.master_id = m.master_id) > 1"
+            )
         if search:
             clauses.append(
                 "(LOWER(m.product_name) LIKE LOWER(:search) "
@@ -117,22 +147,47 @@ def fetch_product_variants():
             params["platform"] = platform
         where_clause = " WHERE " + " AND ".join(clauses) if clauses else ""
 
-        total = db.session.execute(
-            text(
-                "SELECT COUNT(*) FROM product_identity_master m"
-                + where_clause
-            ),
-            params,
-        ).scalar() or 0
+        if not clauses and db.engine.dialect.name == "postgresql":
+            total = db.session.execute(
+                text(
+                    "SELECT GREATEST(COALESCE(reltuples::bigint, 0), 0) "
+                    "FROM pg_class WHERE oid = 'public.product_identity_master'::regclass"
+                )
+            ).scalar()
+            if not total:
+                total = db.session.execute(
+                    text("SELECT COUNT(*) FROM product_identity_master")
+                ).scalar() or 0
+        else:
+            total = db.session.execute(
+                text(
+                    "SELECT COUNT(*) FROM product_identity_master m"
+                    + where_clause
+                ),
+                params,
+            ).scalar() or 0
+
+        has_cha = _has_cha_alignment_table()
+        cha_select = (
+            ", a.cha_product_category_id, a.alignment_status AS cha_alignment_status"
+            if has_cha
+            else ", NULL AS cha_product_category_id, NULL AS cha_alignment_status"
+        )
+        cha_join = (
+            "LEFT JOIN hbd_cha_category_alignment a ON a.hbd_product_category_id = m.product_category_id"
+            if has_cha
+            else ""
+        )
+
         rows = db.session.execute(
             text(
-                """
+                f"""
                 SELECT m.master_id, m.product_name, m.brand AS master_brand,
                        m.model AS master_model, m.size AS master_size,
                        m.pack_count AS master_pack_count,
                        m.color AS master_color, m.barcode AS master_barcode,
                        m.product_category_id,
-                       c.path AS category_path, m.representative_offer_id,
+                       c.category_path AS category_path, m.representative_offer_id,
                        o.offer_id, o.platform, o.platform_name, o.source_id,
                        o.source_product_id, o.title, o.brand AS offer_brand,
                        o.model AS offer_model, o.size AS offer_size,
@@ -142,10 +197,12 @@ def fetch_product_variants():
                        (SELECT COUNT(*) FROM product_master_offer all_offers
                         WHERE all_offers.master_id = m.master_id) AS offer_count,
                        COALESCE(m.representative_reason, '') AS representative_reason
+                       {cha_select}
                 FROM product_identity_master m
-                LEFT JOIN master_categories c ON c.id = m.product_category_id
+                LEFT JOIN product_category_master c ON c.id = m.product_category_id
                 LEFT JOIN product_master_offer o
                        ON o.offer_id = m.representative_offer_id
+                {cha_join}
                 """
                 + where_clause
                 + """
@@ -176,18 +233,31 @@ def fetch_product_variants():
 )
 def fetch_product_variant_detail(master_id):
     try:
+        has_cha = _has_cha_alignment_table()
+        cha_select = (
+            ", a.cha_product_category_id, a.alignment_status AS cha_alignment_status"
+            if has_cha
+            else ", NULL AS cha_product_category_id, NULL AS cha_alignment_status"
+        )
+        cha_join = (
+            "LEFT JOIN hbd_cha_category_alignment a ON a.hbd_product_category_id = m.product_category_id"
+            if has_cha
+            else ""
+        )
         master = db.session.execute(
             text(
-                """
+                f"""
                 SELECT m.master_id, m.product_name, m.brand AS master_brand,
                        m.model AS master_model, m.size AS master_size,
                        m.pack_count AS master_pack_count,
                        m.color AS master_color, m.barcode AS master_barcode,
                        m.product_category_id,
-                       c.path AS category_path, m.representative_offer_id,
+                       c.category_path AS category_path, m.representative_offer_id,
                        COALESCE(m.representative_reason, '') AS representative_reason
+                       {cha_select}
                 FROM product_identity_master m
-                LEFT JOIN master_categories c ON c.id = m.product_category_id
+                LEFT JOIN product_category_master c ON c.id = m.product_category_id
+                {cha_join}
                 WHERE m.master_id = :master_id
                 """
             ),
@@ -254,17 +324,22 @@ def fetch_product_master_categories():
         rows = db.session.execute(
             text(
                 """
-                SELECT id, name, path
-                FROM master_categories
-                WHERE is_active IS TRUE
-                ORDER BY path, id
+                SELECT id, marketplace_name, category_name, category_path
+                FROM product_category_master
+                ORDER BY marketplace_name, category_path, id
                 """
             )
         ).mappings().all()
         return jsonify(
             {
                 "data": [
-                    {"id": int(row["id"]), "name": row["name"], "path": row["path"]}
+                    {
+                        "id": int(row["id"]),
+                        "marketplace_name": row["marketplace_name"],
+                        "name": row["category_name"],
+                        "category_path": row["category_path"],
+                        "path": row["category_path"],
+                    }
                     for row in rows
                 ]
             }
@@ -287,8 +362,18 @@ def fetch_product_match_reviews():
                 SELECT review_id, platform, source_id, source_row_id,
                        proposed_master_id, reason, source_payload, candidates,
                        status, created_at
-                FROM product_match_review
-                WHERE status = :status
+                FROM (
+                    SELECT review_id, platform, source_id, source_row_id,
+                           proposed_master_id, reason, source_payload, candidates,
+                           status, created_at,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY COALESCE(source_row_id, review_id)
+                               ORDER BY review_id DESC
+                           ) AS source_rank
+                    FROM product_match_review
+                    WHERE status = :status
+                ) pending_reviews
+                WHERE source_rank = 1
                 ORDER BY review_id DESC
                 """
             ),
@@ -340,7 +425,7 @@ def accept_product_review(review_id):
         review = db.session.execute(
             text(
                 """
-                SELECT platform, source_id, source_payload, status
+                SELECT platform, source_id, source_row_id, source_payload, status
                 FROM product_match_review
                 WHERE review_id = :review_id
                 """
@@ -376,12 +461,16 @@ def accept_product_review(review_id):
                 SET status = :status, resolved_master_id = :master_id,
                     resolved_at = CURRENT_TIMESTAMP
                 WHERE review_id = :review_id
+                   OR (:source_row_id IS NOT NULL
+                       AND source_row_id = :source_row_id
+                       AND status = 'PENDING')
                 """
             ),
             {
                 "status": status,
                 "master_id": result["master_id"],
                 "review_id": review_id,
+                "source_row_id": review["source_row_id"],
             },
         )
         db.session.commit()
@@ -416,6 +505,176 @@ def backfill_product_master():
         db.session.rollback()
         logger.exception("Product Master backfill failed.")
         return jsonify({"error": "Product Master backfill failed."}), 500
+
+
+@product_master_bp.route("/stats", methods=["GET"], strict_slashes=False)
+def fetch_product_master_stats():
+    """Return high-level admin counts for Product Master v2."""
+    try:
+        if db.engine.dialect.name == "postgresql":
+            total_variants = db.session.execute(
+                text(
+                    "SELECT GREATEST(COALESCE(reltuples::bigint, 0), 0) "
+                    "FROM pg_class WHERE oid = 'public.product_identity_master'::regclass"
+                )
+            ).scalar() or 0
+        else:
+            total_variants = db.session.execute(
+                text("SELECT COUNT(*) FROM product_identity_master")
+            ).scalar() or 0
+
+        deduplicated_variants = db.session.execute(
+            text("SELECT COUNT(*) FROM product_identity_master WHERE identity_key IS NOT NULL")
+        ).scalar() or 0
+        pending_reviews = db.session.execute(
+            text("SELECT COUNT(*) FROM product_match_review WHERE status = 'PENDING'")
+        ).scalar() or 0
+        total_categories = db.session.execute(
+            text("SELECT COUNT(*) FROM product_category_master")
+        ).scalar() or 0
+        aligned_categories = 0
+        if _has_cha_alignment_table():
+            aligned_categories = db.session.execute(
+                text("SELECT COUNT(*) FROM hbd_cha_category_alignment WHERE alignment_status = 'matched'")
+            ).scalar() or 0
+
+        return jsonify({
+            "total_variants": int(total_variants),
+            "deduplicated_variants": int(deduplicated_variants),
+            "pending_reviews": int(pending_reviews),
+            "total_categories": int(total_categories),
+            "aligned_categories": int(aligned_categories),
+        }), 200
+    except Exception:
+        db.session.rollback()
+        logger.exception("Could not load Product Master stats.")
+        return jsonify({"error": "Could not load Product Master stats."}), 500
+
+
+@product_master_bp.route("/catalogue-sync/status", methods=["GET"], strict_slashes=False)
+def get_catalogue_sync_status():
+    """Return processed, locked, and pending counts for Product Master <-> product_catalogue sync."""
+    try:
+        cha_url = os.getenv("CHA_URL")
+        if cha_url:
+            conn = psycopg2.connect(cha_url, connect_timeout=8)
+            try:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT COUNT(*) FROM public.product_catalogue")
+                    total_cha = cur.fetchone()[0] or 0
+            finally:
+                conn.close()
+        elif db.engine.dialect.name == "postgresql":
+            total_cha = db.session.execute(
+                text(
+                    "SELECT GREATEST(COALESCE(reltuples::bigint, 0), 0) "
+                    "FROM pg_class WHERE oid = 'public.product_catalogue'::regclass"
+                )
+            ).scalar() or 0
+        else:
+            total_cha = db.session.execute(text("SELECT COUNT(*) FROM product_catalogue")).scalar() or 0
+
+        if db.engine.dialect.name == "postgresql":
+            total_masters = db.session.execute(
+                text(
+                    "SELECT GREATEST(COALESCE(reltuples::bigint, 0), 0) "
+                    "FROM pg_class WHERE oid = 'public.product_identity_master'::regclass"
+                )
+            ).scalar() or 0
+            has_synced = db.session.execute(
+                text("SELECT to_regclass('gold_mart.synced_products') IS NOT NULL")
+            ).scalar()
+            synced_table = "gold_mart.synced_products" if has_synced else None
+        else:
+            total_masters = db.session.execute(text("SELECT COUNT(*) FROM product_identity_master")).scalar() or 0
+            has_synced = db.session.execute(
+                text("SELECT 1 FROM sqlite_master WHERE type='table' AND name='synced_products'")
+            ).scalar()
+            synced_table = "synced_products" if has_synced else None
+
+        synced_count = 0
+        locked_count = 0
+        if synced_table:
+            synced_count = db.session.execute(text(f"SELECT COUNT(*) FROM {synced_table}")).scalar() or 0
+            locked_count = db.session.execute(
+                text(f"SELECT COUNT(*) FROM {synced_table} WHERE is_manually_edited IS TRUE")
+                if db.engine.dialect.name == "postgresql"
+                else text(f"SELECT COUNT(*) FROM {synced_table} WHERE is_manually_edited = 1")
+            ).scalar() or 0
+
+        return jsonify({
+            "total_masters": int(total_masters),
+            "total_cha_catalogue": int(total_cha),
+            "synced_count": int(synced_count),
+            "locked_count": int(locked_count),
+            "pending_outbound": max(0, int(total_masters) - int(synced_count)),
+        }), 200
+    except Exception:
+        db.session.rollback()
+        logger.exception("Could not load catalogue sync status.")
+        return jsonify({"error": "Could not load catalogue sync status."}), 500
+
+
+@product_master_bp.route("/catalogue-sync/preview", methods=["GET"], strict_slashes=False)
+def preview_catalogue_sync():
+    """Dry-run preflight preview of Product Master -> product_catalogue readiness."""
+    try:
+        limit = max(1, min(request.args.get("limit", 50, type=int), 500))
+        offset = max(0, request.args.get("offset", 0, type=int))
+        result = sync_product_master_to_catalogue(limit=limit, offset=offset, dry_run=True)
+        return jsonify(result), 200
+    except Exception:
+        db.session.rollback()
+        logger.exception("Could not preview product_catalogue sync.")
+        return jsonify({"error": "Could not preview product_catalogue sync."}), 500
+
+
+@product_master_bp.route("/catalogue-sync/outbound", methods=["POST"], strict_slashes=False)
+@jwt_required()
+def run_catalogue_outbound_sync():
+    """Approval-gated small-batch outbound sync to product_catalogue."""
+    data = request.get_json(silent=True) or {}
+    try:
+        limit = max(1, min(int(data.get("limit", 50)), 200))
+        offset = max(0, int(data.get("offset", 0)))
+        dry_run = bool(data.get("dry_run", True))
+        result = sync_product_master_to_catalogue(limit=limit, offset=offset, dry_run=dry_run)
+        return jsonify(result), 200
+    except Exception:
+        db.session.rollback()
+        logger.exception("Outbound product_catalogue sync failed.")
+        return jsonify({"error": "Outbound product_catalogue sync failed."}), 500
+
+
+@product_master_bp.route("/catalogue-sync/inbound-preview", methods=["GET"], strict_slashes=False)
+def preview_catalogue_inbound_sync():
+    """Dry-run preview of new/edited/offline products in CityHangaround product_catalogue."""
+    try:
+        limit = max(1, min(request.args.get("limit", 50, type=int), 500))
+        offset = max(0, request.args.get("offset", 0, type=int))
+        result = capture_cha_catalogue_changes(limit=limit, offset=offset, dry_run=True)
+        return jsonify(result), 200
+    except Exception:
+        db.session.rollback()
+        logger.exception("Could not preview inbound product_catalogue capture.")
+        return jsonify({"error": "Could not preview inbound product_catalogue capture."}), 500
+
+
+@product_master_bp.route("/catalogue-sync/inbound", methods=["POST"], strict_slashes=False)
+@jwt_required()
+def run_catalogue_inbound_sync():
+    """Approval-gated small-batch inbound capture from product_catalogue."""
+    data = request.get_json(silent=True) or {}
+    try:
+        limit = max(1, min(int(data.get("limit", 50)), 200))
+        offset = max(0, int(data.get("offset", 0)))
+        dry_run = bool(data.get("dry_run", True))
+        result = capture_cha_catalogue_changes(limit=limit, offset=offset, dry_run=dry_run)
+        return jsonify(result), 200
+    except Exception:
+        db.session.rollback()
+        logger.exception("Inbound product_catalogue capture failed.")
+        return jsonify({"error": "Inbound product_catalogue capture failed."}), 500
 
 
 @product_master_bp.route("/fetch-data", methods=["GET"], strict_slashes=False)

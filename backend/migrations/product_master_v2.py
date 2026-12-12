@@ -66,7 +66,33 @@ def _reject_duplicate_keys(connection, inspector):
             )
 
 
-def migrate():
+def _split_sql_statements(sql):
+    """Split SQL at statement terminators, ignoring semicolons in strings."""
+    statements = []
+    start = 0
+    in_string = False
+    index = 0
+    while index < len(sql):
+        char = sql[index]
+        if char == "'":
+            if in_string and index + 1 < len(sql) and sql[index + 1] == "'":
+                index += 2
+                continue
+            in_string = not in_string
+        elif char == ";" and not in_string:
+            statement = sql[start:index].strip()
+            if statement:
+                statements.append(statement)
+            start = index + 1
+        index += 1
+    tail = sql[start:].strip()
+    if tail:
+        statements.append(tail)
+    return statements
+
+
+def install_schema(refresh_representatives=True):
+    """Apply the additive canonical tables and indexes without backfilling."""
     ddl_path = BACKEND_DIR / "sql" / "product_master_v2.sql"
     with app.app_context():
         if db.engine.dialect.name != "postgresql":
@@ -78,22 +104,30 @@ def migrate():
             raise RuntimeError(
                 "The existing public.product_master source table was not found."
             )
-        if not inspector.has_table("master_categories", schema="public"):
+        if not inspector.has_table("product_category_master", schema="public"):
             raise RuntimeError(
-                "The existing public.master_categories table was not found."
+                "The existing public.product_category_master table was not found."
             )
 
         with db.engine.connect() as connection:
             _reject_duplicate_keys(connection, inspector)
 
-        statements = [
-            statement.strip()
-            for statement in ddl_path.read_text(encoding="utf-8").split(";")
-            if statement.strip()
-        ]
+        statements = _split_sql_statements(ddl_path.read_text(encoding="utf-8"))
+        if not refresh_representatives:
+            statements = [
+                statement
+                for statement in statements
+                if not statement.lstrip().upper().startswith("WITH SCORED AS")
+            ]
         with db.engine.begin() as connection:
             for statement in statements:
                 connection.exec_driver_sql(statement)
+        return True
+
+
+def migrate():
+    install_schema()
+    with app.app_context():
 
         totals = {"created": 0, "linked": 0, "review": 0, "skipped": 0}
         after_id = 0

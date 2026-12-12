@@ -1,36 +1,69 @@
 PRODUCT MASTER V2 ROLLOUT
 
 The canonical Product Master is backed by PostgreSQL tables in
-backend/sql/product_master_v2.sql. The migration is explicit and is not run
-automatically at application startup. Verify the target database and back up
-important data before running:
+backend/sql/product_master_v2.sql. It is not migrated automatically at app
+startup. Category IDs come from public.product_category_master.id, the same ID
+used by category_mapping.business_product_category_mappings.product_category_id.
+The category API returns marketplace_name and the full category_path.
+
+To install the schema and backfill the complete product_master source table:
 
     python backend/migrations/product_master_v2.py
 
-The migration checks for the existing public.product_master and
-public.master_categories tables, installs the schema, and then backfills legacy
-rows in resumable batches. It retains source-row IDs and marketplace IDs,
-preserves each offer's price, availability, URL, image, and last-seen time, and
-uses normalized brand/name/variant evidence when it is reliable. Missing or
-conflicting identity evidence goes to review. Running the backfill again does
-not create duplicate offers or change existing master IDs.
+To install the additive schema and load the repeatable 50-row, eight-market
+local sample without running the full backfill:
+
+    python backend/run_product_master_demo.py
+
+The backfill retains source-row IDs and marketplace source IDs, prices,
+availability, URLs, images, timestamps, and the variant evidence available in
+the source row. Conflicting or incomplete identity evidence goes to review.
+Rerunning the backfill does not create duplicate offers or change master IDs.
 
 The API is served under /api/product-master:
 
   GET  /variants                         Canonical products and filters
   GET  /variants/<master_id>             Product details and all offers
-  GET  /categories                       HBD category IDs and full paths
+  GET  /categories                       Product category IDs and full paths
   GET  /marketplaces                     Marketplace filter options
   GET  /reviews                          Pending product matches
   POST /offers/accept                    Reconcile one marketplace offer
   POST /reviews/<review_id>/accept       Accept new or link to selected master
   POST /backfill                         Process one legacy source page
 
-The frontend at /masterdata/clean-product-master reads these canonical APIs.
+The frontend at /masterdata/clean-product-master reads the canonical APIs.
 Legacy source-row access remains available at /api/product-master/fetch-data.
 
-The source feed currently does not expose a consistent structured variant
-schema. Barcode identity is accepted only for valid GTIN check digits;
-otherwise brand, normalized title, and explicit size, pack count, color, or
-model evidence are used. A shared product name alone is never enough to merge
-offers.
+Feed schema audit from the local test database:
+
+| Marketplace | Stable source key | Brand and variant evidence in raw feed |
+| --- | --- | --- |
+| Amazon | amazon_products.asin | Title only; no brand or structured variant columns. |
+| JioMart | jiomart_products.sku_id | Brand, size, and quantity. |
+| IndiaMART | indiamart_products.asin | Manufacturer and description; no structured variant columns. |
+| BigBasket | bigbasket.sku_id | Title and category; no brand or structured variant columns. |
+| Flipkart | flipkart_products_new.product_id | Brand and unstructured spec_bullets. |
+| DMart | dmart_products.ASIN | Brand and quantity. |
+| Blinkit | blinkit.product_id | Brand, quantity, and availability. |
+| Zepto | zepto.sku_id | Quantity and availability; no brand column. |
+
+None of the eight raw feed schemas exposes dedicated model, pack_count, color,
+or barcode columns. If such details are present in product_master, variant
+payloads, or recognizable titles, the backfill retains the usable evidence; it
+does not invent missing fields. Barcode matching requires a valid GTIN check
+digit. Otherwise matching uses brand, normalized title, and explicit size,
+pack count, color, or model evidence. A shared name alone never merges offers.
+
+Local demo run (testpostgrey): 50 source rows were loaded across all eight
+marketplaces. 31 offers linked to 28 canonical masters and 19 records remained
+in review because the source evidence was insufficient or ambiguous. Five
+masters had multiple offers. The sample was rerun with the same 28 master IDs,
+31 linked offers, and 19 review items. Featured variant groups:
+
+  Kissan Mixed Fruit Jam, 500 g: master 54786, Blinkit and DMart offers.
+  Representative: Blinkit source 209; variant accuracy 1, display
+  completeness 3, with freshness and stable tie-breaker considered.
+
+  Kissan Mixed Fruit Jam, 700 g: master 54812, Blinkit, DMart, and JioMart
+  offers. Representative: JioMart source 490957857; variant accuracy 1,
+  display completeness 3, with freshness and stable tie-breaker considered.

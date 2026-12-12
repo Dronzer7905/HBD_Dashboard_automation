@@ -152,6 +152,59 @@ def register_and_sync_new_hbd_category(category_name, parent_id=None):
     dash_conn.close()
     return cha_id
 
+
+def sync_new_product_categories_from_cityhangaround(dry_run=True):
+    """Mirror new/updated CityHangaround page_product_categories into ref_cha.page_product_categories."""
+    if not CHA_URL:
+        return {"dry_run": dry_run, "status": "skipped", "reason": "CHA_URL not configured"}
+    try:
+        cha_conn = psycopg2.connect(CHA_URL)
+        cha_cur = cha_conn.cursor(cursor_factory=RealDictCursor)
+        dash_conn = psycopg2.connect(DASH_URL)
+        dash_conn.autocommit = True
+        dash_cur = dash_conn.cursor(cursor_factory=RealDictCursor)
+    except Exception as exc:
+        return {"dry_run": dry_run, "status": "error", "error": str(exc)}
+
+    try:
+        dash_cur.execute("SELECT id, parent_id, name, slug FROM ref_cha.page_product_categories;")
+        known = {r["id"]: r for r in dash_cur.fetchall()}
+
+        cha_cur.execute("SELECT id, parent_id, name, slug FROM public.page_product_categories;")
+        cha_rows = cha_cur.fetchall()
+
+        upserts = [
+            (r["id"], r["parent_id"], r["name"], r["slug"])
+            for r in cha_rows
+            if r["id"] not in known
+            or (
+                known[r["id"]]["parent_id"] != r["parent_id"]
+                or known[r["id"]]["name"] != r["name"]
+                or known[r["id"]]["slug"] != r["slug"]
+            )
+        ]
+
+        if dry_run or not upserts:
+            return {"dry_run": dry_run, "cha_total": len(cha_rows), "pending_upserts": len(upserts)}
+
+        execute_batch(
+            dash_cur,
+            """
+            INSERT INTO ref_cha.page_product_categories (id, parent_id, name, slug)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (id) DO UPDATE SET
+                parent_id = EXCLUDED.parent_id,
+                name = EXCLUDED.name,
+                slug = EXCLUDED.slug;
+            """,
+            upserts,
+        )
+        return {"dry_run": False, "cha_total": len(cha_rows), "upserted_count": len(upserts)}
+    finally:
+        cha_conn.close()
+        dash_conn.close()
+
+
 if __name__ == "__main__":
     print("Testing Two-Way Category Sync Engine...")
     sync_new_categories_from_cityhangaround()

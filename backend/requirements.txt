@@ -29,3 +29,4 @@ psycopg2-binary
 psycogreen
 openpyxl>=3.1.5,<4
 defusedxml>=0.7.1,<1
+Flask-JWT-Extended==4.7.4

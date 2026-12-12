@@ -163,6 +163,7 @@ import ScraperScheduler from "./pages/ingest/ScraperScheduler";
 import CategoryMapper from "./pages/mapping/CategoryMapper";
 import MappingStudio from "./pages/mapping/MappingStudio";
 import AttributeStandardizer from "./pages/mapping/AttributeStandardizer";
+import ProductCategoryAlignment from "./pages/mapping/ProductCategoryAlignment";
 import DiningManager from "./pages/commerce/DiningManager";
 import QuickCommerceManager from "./pages/commerce/QuickCommerceManager";
 import ServicesManager from "./pages/commerce/ServicesManager";
@@ -591,6 +592,12 @@ export const routes = [
             name: "Attribute Standardizer",
             path: "/mapping/attributes",
             element: <AttributeStandardizer />,
+          },
+          {
+          icon: <TableCellsIcon {...icon} />,
+          name: "Product Category Alignment",
+          path: "/mapping/product-category-alignment",
+          element: <ProductCategoryAlignment />,
           },
           {
             icon: <TableCellsIcon {...icon} />,

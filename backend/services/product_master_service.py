@@ -66,8 +66,62 @@ def _decimal(value):
     return format(result, "f")
 
 
-def _json_expression():
-    return "CAST(:value AS JSONB)" if db.engine.dialect.name == "postgresql" else ":value"
+def _json_expression(param="value"):
+    return f"CAST(:{param} AS JSONB)" if db.engine.dialect.name == "postgresql" else f":{param}"
+
+
+def _variant_payload(record):
+    """Normalize the inconsistent variant payloads emitted by the eight feeds."""
+    payload = record.get("variant") or record.get("variants") or {}
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (TypeError, ValueError):
+            raw_payload = payload.strip()
+            payload = {}
+            if raw_payload.lower() not in {"", "n/a", "na", "none", "null", "unknown"}:
+                if re.search(
+                    r"\d\s*(?:kilograms?|kgs?|kg|grams?|gms?|g|mg|lit(?:er|re)s?|l|millilit(?:er|re)s?|ml)\b",
+                    raw_payload,
+                    re.I,
+                ):
+                    payload["size"] = raw_payload
+                count = re.search(
+                    r"\bpack\s*(?:of)?\s*(\d+)\b|\b(\d+)\s*(?:packs?|pcs?|pieces?|count)\b|\b(\d+)\s*x\s*\d+\s*(?:kg|g|ml|l)\b",
+                    raw_payload,
+                    re.I,
+                )
+                if count:
+                    payload["pack_count"] = next(value for value in count.groups() if value)
+    if isinstance(payload, list):
+        payload = next((item for item in payload if isinstance(item, dict)), {})
+    payload = dict(payload) if isinstance(payload, dict) else {}
+    for key, value in list(payload.items()):
+        if isinstance(value, str) and value.strip().lower() in {"", "n/a", "na", "none", "null", "unknown"}:
+            payload.pop(key, None)
+    aliases = {
+        "model": ("model", "model_number", "model_no", "model_name"),
+        "size": ("size", "quantity", "net_quantity", "unit_quantity", "volume", "weight"),
+        "pack_count": ("pack_count", "pack", "count", "number_of_items", "units_per_pack"),
+        "color": ("color", "colour"),
+    }
+    for field, names in aliases.items():
+        if payload.get(field) in (None, ""):
+            value = next((payload[name] for name in names if payload.get(name) not in (None, "")), None)
+            if value is not None:
+                payload[field] = value
+        if payload.get(field) in (None, ""):
+            value = next((record[name] for name in names if record.get(name) not in (None, "")), None)
+            if isinstance(value, str) and value.strip().lower() in {"n/a", "na", "none", "null", "unknown"}:
+                value = None
+            if value is not None:
+                payload[field] = value
+    if payload.get("pack_count") in (None, ""):
+        raw = str(payload.get("size") or "")
+        pack_items = re.findall(r"(\d+)\s*(?:pcs?|pieces?)\b", raw, re.I)
+        if pack_items:
+            payload["pack_count"] = str(sum(map(int, pack_items)))
+    return payload
 
 
 def _source(record):
@@ -79,7 +133,7 @@ def _source(record):
     if not platform or not source_id:
         raise ValueError("Both platform and source_id are required.")
 
-    variant = dict(record.get("variant") or {})
+    variant = _variant_payload(record)
     for field in ("model", "size", "pack_count", "color"):
         if field not in variant and record.get(field) not in (None, ""):
             variant[field] = record[field]
@@ -91,7 +145,13 @@ def _source(record):
         record.get("source_product_id") or record.get("asin") or record.get("sku_id") or ""
     ).strip()[:255] or None
     normalized["variant"] = variant
-    normalized["barcode"] = validate_barcode(record.get("barcode"))
+    barcode_value = record.get("barcode") or record.get("gtin") or record.get("ean") or record.get("upc")
+    if not barcode_value:
+        barcode_value = next(
+            (variant[name] for name in ("barcode", "gtin", "ean", "upc") if variant.get(name)),
+            None,
+        )
+    normalized["barcode"] = validate_barcode(barcode_value)
     normalized["variant_facts"] = variant_facts(
         record.get("product_name"), variant
     )
@@ -165,7 +225,51 @@ def _queue_review(record, reason, candidates=None):
         [_candidate_summary(item) for item in (candidates or [])],
         default=str,
     )
-    json_expression = _json_expression()
+    source_expr = _json_expression("source_payload")
+    candidates_expr = _json_expression("candidates")
+    existing = None
+    if record.get("source_row_id") is not None:
+        existing = db.session.execute(
+            text(
+                "SELECT review_id FROM product_match_review "
+                "WHERE status='PENDING' AND "
+                "((platform=:platform AND source_id=:source_id) "
+                "OR source_row_id=:source_row_id) "
+                "ORDER BY CASE WHEN platform=:platform AND source_id=:source_id THEN 0 ELSE 1 END, "
+                "review_id DESC LIMIT 1"
+            ),
+            {
+                "platform": record["platform"],
+                "source_id": record["source_id"],
+                "source_row_id": record["source_row_id"],
+            },
+        ).mappings().first()
+    if existing:
+        review_id = int(existing["review_id"])
+        db.session.execute(
+            text(
+                "UPDATE product_match_review SET source_id=:source_id, "
+                "source_row_id=:source_row_id, proposed_master_id=:proposed_master_id, "
+                "reason=:reason, source_payload=" + source_expr + ", candidates="
+                + candidates_expr + ", updated_at=CURRENT_TIMESTAMP "
+                "WHERE review_id=:review_id"
+            ),
+            {
+                "source_id": record["source_id"],
+                "source_row_id": record.get("source_row_id"),
+                "proposed_master_id": candidates[0]["master_id"] if candidates else None,
+                "reason": reason[:255],
+                "source_payload": payload,
+                "candidates": candidate_payload,
+                "review_id": review_id,
+            },
+        )
+        return {
+            "action": "review",
+            "review_id": review_id,
+            "reason": reason,
+            "candidates": [_candidate_summary(item) for item in (candidates or [])],
+        }
     review_id = db.session.execute(
         text(
             f"""
@@ -174,15 +278,8 @@ def _queue_review(record, reason, candidates=None):
                  reason, source_payload, candidates, status)
             VALUES
                 (:platform, :source_id, :source_row_id, :proposed_master_id,
-                 :reason, {json_expression}, {json_expression}, 'PENDING')
-            ON CONFLICT (platform, source_id) WHERE status = 'PENDING'
-            DO UPDATE SET
-                source_row_id = EXCLUDED.source_row_id,
-                proposed_master_id = EXCLUDED.proposed_master_id,
-                reason = EXCLUDED.reason,
-                source_payload = EXCLUDED.source_payload,
-                candidates = EXCLUDED.candidates,
-                updated_at = CURRENT_TIMESTAMP
+                 :reason, {source_expr}, {candidates_expr}, 'PENDING')
+            ON CONFLICT DO NOTHING
             RETURNING review_id
             """
         ),
@@ -192,9 +289,47 @@ def _queue_review(record, reason, candidates=None):
             "source_row_id": record.get("source_row_id"),
             "proposed_master_id": candidates[0]["master_id"] if candidates else None,
             "reason": reason[:255],
-            "value": payload,
+            "source_payload": payload,
+            "candidates": candidate_payload,
         },
-    ).scalar_one()
+    ).scalar_one_or_none()
+    if review_id is None:
+        existing = db.session.execute(
+            text(
+                "SELECT review_id FROM product_match_review "
+                "WHERE status='PENDING' AND "
+                "((platform=:platform AND source_id=:source_id) "
+                "OR (:source_row_id IS NOT NULL AND source_row_id=:source_row_id)) "
+                "ORDER BY CASE WHEN platform=:platform AND source_id=:source_id THEN 0 ELSE 1 END "
+                "LIMIT 1"
+            ),
+            {
+                "platform": record["platform"],
+                "source_id": record["source_id"],
+                "source_row_id": record.get("source_row_id"),
+            },
+        ).mappings().first()
+        if not existing:
+            raise RuntimeError("A conflicting pending review could not be located.")
+        review_id = int(existing["review_id"])
+        db.session.execute(
+            text(
+                "UPDATE product_match_review SET source_id=:source_id, "
+                "source_row_id=:source_row_id, proposed_master_id=:proposed_master_id, "
+                "reason=:reason, source_payload=" + source_expr + ", candidates="
+                + candidates_expr + ", updated_at=CURRENT_TIMESTAMP "
+                "WHERE review_id=:review_id"
+            ),
+            {
+                "source_id": record["source_id"],
+                "source_row_id": record.get("source_row_id"),
+                "proposed_master_id": candidates[0]["master_id"] if candidates else None,
+                "reason": reason[:255],
+                "source_payload": payload,
+                "candidates": candidate_payload,
+                "review_id": review_id,
+            },
+        )
     return {
         "action": "review",
         "review_id": int(review_id),
@@ -245,6 +380,81 @@ def _compatible_with_master(record, master):
     ):
         return False
     return bool(record.get("barcode") or any(incoming_facts.values()))
+
+
+def _merge_variant_masters(master_ids, canonical_id, record):
+    """Consolidate old source-linked duplicates after reliable variant evidence arrives."""
+    facts = record["variant_facts"]
+    db.session.execute(
+        text(
+            "UPDATE product_identity_master SET "
+            "product_name=COALESCE(NULLIF(product_name,''), :product_name), "
+            "brand=COALESCE(NULLIF(brand,''), :brand), "
+            "model=COALESCE(NULLIF(model,''), :model), "
+            "size=COALESCE(NULLIF(size,''), :size), "
+            "pack_count=COALESCE(NULLIF(pack_count,''), :pack_count), "
+            "color=COALESCE(NULLIF(color,''), :color), "
+            "barcode=COALESCE(NULLIF(barcode,''), :barcode), "
+            "product_category_id=COALESCE(product_category_id, :product_category_id), "
+            "updated_at=CURRENT_TIMESTAMP WHERE master_id=:master_id"
+        ),
+        {
+            "product_name": record.get("product_name"),
+            "brand": record.get("brand"),
+            "model": facts["model"] or None,
+            "size": facts["size"] or None,
+            "pack_count": facts["pack_count"] or None,
+            "color": facts["color"] or None,
+            "barcode": record.get("barcode"),
+            "product_category_id": record.get("product_category_id"),
+            "master_id": canonical_id,
+        },
+    )
+    for duplicate_id in sorted(set(master_ids) - {canonical_id}):
+        duplicate = db.session.execute(
+            text(
+                "SELECT identity_key FROM product_identity_master "
+                "WHERE master_id=:master_id"
+            ),
+            {"master_id": duplicate_id},
+        ).mappings().first()
+        if not duplicate:
+            continue
+        canonical_key = db.session.execute(
+            text("SELECT identity_key FROM product_identity_master WHERE master_id=:master_id"),
+            {"master_id": canonical_id},
+        ).scalar()
+        if duplicate["identity_key"] and canonical_key and duplicate["identity_key"] != canonical_key:
+            continue
+        if duplicate["identity_key"] and not canonical_key:
+            if record.get("identity_key") != duplicate["identity_key"]:
+                continue
+            db.session.execute(
+                text("UPDATE product_identity_master SET identity_key=NULL WHERE master_id=:master_id"),
+                {"master_id": duplicate_id},
+            )
+            db.session.execute(
+                text("UPDATE product_identity_master SET identity_key=:identity_key WHERE master_id=:master_id"),
+                {"identity_key": duplicate["identity_key"], "master_id": canonical_id},
+            )
+        db.session.execute(
+            text("UPDATE product_master_offer SET master_id=:canonical_id WHERE master_id=:duplicate_id"),
+            {"canonical_id": canonical_id, "duplicate_id": duplicate_id},
+        )
+        db.session.execute(
+            text("DELETE FROM product_identity_master WHERE master_id=:master_id"),
+            {"master_id": duplicate_id},
+        )
+    if record.get("identity_key"):
+        db.session.execute(
+            text(
+                "UPDATE product_identity_master SET identity_key=:identity_key "
+                "WHERE master_id=:master_id AND identity_key IS NULL "
+                "AND NOT EXISTS (SELECT 1 FROM product_identity_master other "
+                "WHERE other.identity_key=:identity_key)"
+            ),
+            {"identity_key": record["identity_key"], "master_id": canonical_id},
+        )
 
 
 def _insert_master(record):
@@ -327,7 +537,7 @@ def _insert_offer(record, master_id):
                  :source_product_id, :source_row_id, :title, :brand, :model,
                  :size, :pack_count, :color, :barcode, :source_url, :image_url,
                  :price, :list_price, :availability, :last_seen_at)
-            ON CONFLICT (platform, source_id) DO NOTHING
+            ON CONFLICT DO NOTHING
             RETURNING offer_id
             """
         ),
@@ -340,9 +550,16 @@ def _insert_offer(record, master_id):
     existing = db.session.execute(
         text(
             "SELECT offer_id, master_id FROM product_master_offer "
-            "WHERE platform = :platform AND source_id = :source_id"
+            "WHERE (platform = :platform AND source_id = :source_id) "
+            "OR (:source_row_id IS NOT NULL AND source_row_id = :source_row_id) "
+            "ORDER BY CASE WHEN platform = :platform AND source_id = :source_id THEN 0 ELSE 1 END "
+            "LIMIT 1"
         ),
-        {"platform": record["platform"], "source_id": record["source_id"]},
+        {
+            "platform": record["platform"],
+            "source_id": record["source_id"],
+            "source_row_id": record.get("source_row_id"),
+        },
     ).mappings().one()
     if int(existing["master_id"]) != master_id:
         return int(existing["offer_id"]), False
@@ -352,6 +569,7 @@ def _insert_offer(record, master_id):
             """
             UPDATE product_master_offer
             SET platform_name = :platform_name,
+                source_id = :source_id,
                 source_product_id = :source_product_id,
                 title = :title, brand = :brand, model = :model, size = :size,
                 pack_count = :pack_count, color = :color, barcode = :barcode,
@@ -430,11 +648,11 @@ def _validate_category_id(category_id):
     except (TypeError, ValueError) as error:
         raise ValueError("product_category_id must be an HBD category ID.") from error
     exists = db.session.execute(
-        text("SELECT 1 FROM master_categories WHERE id = :category_id"),
+        text("SELECT 1 FROM product_category_master WHERE id = :category_id"),
         {"category_id": category_id},
     ).scalar()
     if not exists:
-        raise ValueError("The selected HBD product category does not exist.")
+        raise ValueError("The selected product_category_master category does not exist.")
     return category_id
 
 
@@ -456,10 +674,15 @@ def accept_offer(record, master_id=None):
                    m.size, m.pack_count, m.color, m.barcode, m.identity_key
             FROM product_master_offer o
             JOIN product_identity_master m ON m.master_id = o.master_id
-            WHERE o.platform = :platform AND o.source_id = :source_id
+            WHERE (o.platform = :platform AND o.source_id = :source_id)
+               OR (:source_row_id IS NOT NULL AND o.source_row_id = :source_row_id)
             """
         ),
-        {"platform": source["platform"], "source_id": source["source_id"]},
+        {
+            "platform": source["platform"],
+            "source_id": source["source_id"],
+            "source_row_id": source.get("source_row_id"),
+        },
     ).mappings().first()
     if existing:
         existing_master = _master_facts(existing)
@@ -471,13 +694,26 @@ def accept_offer(record, master_id=None):
             )
             db.session.commit()
             return result
-        offer_id, linked = _insert_offer(source, int(existing["master_id"]))
+        existing_master_id = int(existing["master_id"])
+        matching_master_ids = {existing_master_id}
+        if source.get("identity_key"):
+            for candidate_master in _candidate_rows(source):
+                candidate_id = int(candidate_master["master_id"])
+                if candidate_id == existing_master_id:
+                    continue
+                _, _, candidate_confidence = match_record(source, [candidate_master])
+                if candidate_confidence == "confident" and _compatible_with_master(source, candidate_master):
+                    matching_master_ids.add(candidate_id)
+        target_master_id = min(matching_master_ids)
+        if len(matching_master_ids) > 1:
+            _merge_variant_masters(matching_master_ids, target_master_id, source)
+        offer_id, linked = _insert_offer(source, target_master_id)
         representative, reason = _set_representative(
-            int(existing["master_id"]), source.get("product_category_id")
+            target_master_id, source.get("product_category_id")
         )
         db.session.commit()
         return {
-            "master_id": int(existing["master_id"]),
+            "master_id": target_master_id,
             "offer_id": offer_id,
             "action": "existing_source_link" if linked else "review",
             "representative_offer_id": (
@@ -526,6 +762,20 @@ def accept_offer(record, master_id=None):
         candidate = selected
         reason = "linked_to_selected_master"
         confidence = "confident"
+
+    if candidate and master_id is None and source.get("identity_key"):
+        matching_master_ids = {int(candidate["master_id"])}
+        for candidate_master in candidates:
+            candidate_id = int(candidate_master["master_id"])
+            if candidate_id in matching_master_ids:
+                continue
+            _, _, candidate_confidence = match_record(source, [candidate_master])
+            if candidate_confidence == "confident" and _compatible_with_master(source, candidate_master):
+                matching_master_ids.add(candidate_id)
+        if len(matching_master_ids) > 1:
+            canonical_id = min(matching_master_ids)
+            _merge_variant_masters(matching_master_ids, canonical_id, source)
+            candidate = {**candidate, "master_id": canonical_id}
 
     if confidence == "review":
         result = _queue_review(source, reason, candidates[:10])
@@ -615,7 +865,18 @@ def backfill_legacy_rows(batch_size=500, after_id=0):
 
     optional_columns = (
         "asin",
+        "source_id",
         "brand",
+        "manufacturer",
+        "model",
+        "size",
+        "pack_count",
+        "color",
+        "barcode",
+        "gtin",
+        "ean",
+        "upc",
+        "variants",
         "product_category_id",
         "product_url",
         "img_url",
@@ -651,25 +912,30 @@ def backfill_legacy_rows(batch_size=500, after_id=0):
     counts = {"created": 0, "linked": 0, "review": 0, "skipped": 0}
     for row in rows:
         legacy_id = int(row["id"])
-        already_linked = db.session.execute(
+        existing_offer = db.session.execute(
             text(
-                "SELECT offer_id FROM product_master_offer "
+                "SELECT offer_id, platform, source_id FROM product_master_offer "
                 "WHERE source_row_id = :source_row_id"
             ),
             {"source_row_id": legacy_id},
-        ).scalar()
-        if already_linked:
-            counts["skipped"] += 1
-            continue
+        ).mappings().first()
 
         platform_name = str(row["marketplace_name"] or "unknown").strip()
+        brand = row["brand"] or row["manufacturer"]
         record = _source(
             {
                 "platform": platform_name,
-                "source_id": f"legacy-row:{legacy_id}",
+                "source_id": row["source_id"] or row["asin"] or f"legacy-row:{legacy_id}",
                 "source_product_id": row["asin"],
+                "asin": row["asin"],
                 "product_name": row["product_name"],
-                "brand": row["brand"],
+                "brand": brand,
+                "model": row["model"],
+                "size": row["size"],
+                "pack_count": row["pack_count"],
+                "color": row["color"],
+                "barcode": row["barcode"] or row["gtin"] or row["ean"] or row["upc"],
+                "variants": row["variants"],
                 "product_category_id": row["product_category_id"],
                 "source_url": row["product_url"],
                 "image_url": row["img_url"],
@@ -681,6 +947,36 @@ def backfill_legacy_rows(batch_size=500, after_id=0):
                 "source_row_id": legacy_id,
             }
         )
+
+        if existing_offer:
+            if existing_offer["source_id"] != record["source_id"]:
+                duplicate_source = db.session.execute(
+                    text(
+                        "SELECT 1 FROM product_master_offer "
+                        "WHERE platform=:platform AND source_id=:source_id "
+                        "AND offer_id<>:offer_id"
+                    ),
+                    {
+                        "platform": record["platform"],
+                        "source_id": record["source_id"],
+                        "offer_id": existing_offer["offer_id"],
+                    },
+                ).scalar()
+                if not duplicate_source:
+                    db.session.execute(
+                        text(
+                            "UPDATE product_master_offer SET source_id=:source_id, "
+                            "source_product_id=COALESCE(:source_product_id, source_product_id), "
+                            "updated_at=CURRENT_TIMESTAMP WHERE offer_id=:offer_id"
+                        ),
+                        {
+                            "source_id": record["source_id"],
+                            "source_product_id": record.get("source_product_id"),
+                            "offer_id": existing_offer["offer_id"],
+                        },
+                    )
+            counts["skipped"] += 1
+            continue
 
         candidates = _candidate_rows(record)
         candidate, reason, confidence = match_record(record, candidates)
