@@ -1,7 +1,13 @@
 import psycopg2
 
 import os
-DST_URL = os.getenv("DASH_URL") or os.getenv("SQLALCHEMY_DATABASE_URI")
+DST_URL = (
+    os.getenv("DASH_URL")
+    or os.getenv("SQLALCHEMY_DATABASE_URI")
+    or "postgresql://team_dev:HBDTeamPass2026%40@127.0.0.1:15432/testpostgrey?sslmode=disable"
+)
+if DST_URL.startswith("postgresql+psycopg2://"):
+    DST_URL = DST_URL.replace("postgresql+psycopg2://", "postgresql://", 1)
 
 def create_staging_schema():
     print("[1/3] Connecting to testpostgrey...")
@@ -121,6 +127,60 @@ def create_staging_schema():
             resolved_at TIMESTAMP WITH TIME ZONE
         );
         CREATE INDEX IF NOT EXISTS idx_err_log_tbl_id ON gold_mart.sync_error_log(target_table, source_id);
+    """)
+
+    # 5. staged_catalog_items (for CityHangaround public.catalog_items)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS gold_mart.staged_catalog_items (
+            staged_id BIGSERIAL PRIMARY KEY,
+            source_product_id BIGINT NOT NULL,
+            source_platform VARCHAR(50),
+            vertical_name VARCHAR(80),
+            type VARCHAR(20) NOT NULL DEFAULT 'Product',
+            name VARCHAR(255) NOT NULL,
+            slug VARCHAR(280) NOT NULL UNIQUE,
+            name_key VARCHAR(255) NOT NULL,
+            category_id BIGINT NOT NULL,
+            subcategory_id BIGINT,
+            brand VARCHAR(150),
+            short_description VARCHAR(500),
+            description TEXT,
+            thumbnail_image TEXT,
+            gallery JSONB,
+            min_price NUMERIC(12, 2),
+            max_price NUMERIC(12, 2),
+            mrp NUMERIC(12, 2),
+            status VARCHAR(20) NOT NULL DEFAULT 'Active',
+            detail_checksum VARCHAR(64),
+            validation_status VARCHAR(50) DEFAULT 'PENDING',
+            validation_notes TEXT,
+            sync_status VARCHAR(50) DEFAULT 'PENDING',
+            staged_at TIMESTAMPTZ DEFAULT NOW(),
+            synced_at TIMESTAMPTZ,
+            CONSTRAINT uq_staged_ci_type_name_key UNIQUE (type, name_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_staged_ci_cat ON gold_mart.staged_catalog_items(category_id);
+        CREATE INDEX IF NOT EXISTS idx_staged_ci_sync ON gold_mart.staged_catalog_items(sync_status);
+        CREATE INDEX IF NOT EXISTS idx_staged_ci_val ON gold_mart.staged_catalog_items(validation_status);
+    """)
+
+    # 6. synced_catalog_items (tracks live CityHangaround catalog_items.id)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS gold_mart.synced_catalog_items (
+            sync_id BIGSERIAL PRIMARY KEY,
+            staged_id BIGINT,
+            source_product_id BIGINT,
+            cha_catalog_item_id BIGINT UNIQUE,
+            type VARCHAR(20) NOT NULL DEFAULT 'Product',
+            name_key VARCHAR(255) NOT NULL,
+            slug VARCHAR(280) NOT NULL,
+            category_id BIGINT,
+            subcategory_id BIGINT,
+            detail_checksum VARCHAR(64),
+            status VARCHAR(20) DEFAULT 'Active',
+            last_synced_at TIMESTAMPTZ DEFAULT NOW(),
+            CONSTRAINT uq_synced_ci_type_name_key UNIQUE (type, name_key)
+        );
     """)
 
     print("SUCCESS: gold_mart staging tables, ledger, and dead-letter queue created!")

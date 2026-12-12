@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { Link } from "react-router-dom";
 import {
   Card,
   CardBody,
@@ -157,14 +158,26 @@ export default function SyncControlCenter() {
               All incoming listings are held in staging until manually approved. Two-way detail protection is active.
             </Typography>
           </div>
-          <Button
-            size="sm"
-            color="amber"
-            className="flex items-center gap-2 self-start md:self-auto bg-amber-700 text-white"
-            onClick={reloadAll}
-          >
-            <ArrowPathIcon className="h-4 w-4" /> Refresh Status
-          </Button>
+          <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+            <Link to="/dashboard/mapping/readiness-matrix">
+              <Button
+                size="sm"
+                variant="outlined"
+                color="amber"
+                className="flex items-center gap-2 border-amber-700 text-amber-900"
+              >
+                <ServerStackIcon className="h-4 w-4" /> View Data Readiness Matrix
+              </Button>
+            </Link>
+            <Button
+              size="sm"
+              color="amber"
+              className="flex items-center gap-2 bg-amber-700 text-white"
+              onClick={reloadAll}
+            >
+              <ArrowPathIcon className="h-4 w-4" /> Refresh Status
+            </Button>
+          </div>
         </div>
       </Alert>
 

@@ -532,8 +532,10 @@ class ValidationQualityProcessor:
         except Exception as e:
             logger.warning(f"Failed to log validation batch: {e}")
 
+    PLACEHOLDER_VALUES = {'', 'na', 'n/a', 'null', 'none', 'nan', 'nat', '-'}
+
     def is_missing(self, val):
-        return val is None or str(val).strip() == ""
+        return val is None or str(val).strip().lower() in self.PLACEHOLDER_VALUES
 
     def validate_row(self, row):
         """Validate a single row. Never throws."""

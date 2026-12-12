@@ -41,12 +41,14 @@ def get_sync_overview():
         """)
         synced_stats = dash_cur.fetchone()
 
-        # 2. Staged pending approval
+        # 2. Staged pending approval + breakdown
         dash_cur.execute("""
             SELECT 
                 COUNT(*) as total_staged,
                 COUNT(CASE WHEN validation_status = 'VALID' THEN 1 END) as valid_staged,
-                COUNT(CASE WHEN validation_status != 'VALID' THEN 1 END) as quarantined_staged
+                COUNT(CASE WHEN validation_status != 'VALID' THEN 1 END) as quarantined_staged,
+                COUNT(CASE WHEN validation_status = 'PLACEHOLDER_NA_DETECTED' THEN 1 END) as na_blocked_count,
+                COUNT(CASE WHEN validation_status = 'MISSING_REQUIRED_FIELD' THEN 1 END) as missing_required_count
             FROM gold_mart.staged_pages;
         """)
         staged_stats = dash_cur.fetchone()
@@ -86,6 +88,8 @@ def get_sync_overview():
                 "staged_pages_count": staged_stats['total_staged'] if staged_stats else 0,
                 "valid_staged_count": staged_stats['valid_staged'] if staged_stats else 0,
                 "quarantined_staged_count": staged_stats['quarantined_staged'] if staged_stats else 0,
+                "na_blocked_count": staged_stats['na_blocked_count'] if staged_stats else 0,
+                "missing_required_count": staged_stats['missing_required_count'] if staged_stats else 0,
                 "dead_letter_error_count": error_count,
                 "last_checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat()
             }
@@ -113,12 +117,6 @@ def get_sync_overview():
                 "note": "Tunnel offline: Live statistics paused until port 15432/15433 is connected."
             }
         }), 200
-    except psycopg2.OperationalError:
-        return jsonify({"status": "degraded", "data": {"items": [], "total": 0, "limit": limit, "offset": offset}}), 200
-    except Exception as e:
-        return jsonify({"status": "error", "message": str(e)}), 500
-    except psycopg2.OperationalError:
-        return jsonify({"status": "degraded", "data": {"items": [], "total": 0, "limit": limit, "offset": offset}}), 200
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
 
@@ -188,7 +186,7 @@ def get_sync_alerts():
 
         return jsonify({"status": "success", "data": alerts})
     except psycopg2.OperationalError:
-        return jsonify({"status": "degraded", "data": {"items": [], "total": 0, "limit": limit, "offset": offset}}), 200
+        return jsonify({"status": "degraded", "data": []}), 200
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
 
@@ -213,7 +211,7 @@ def get_sync_logs():
 
         return jsonify({"status": "success", "data": logs})
     except psycopg2.OperationalError:
-        return jsonify({"status": "degraded", "data": {"items": [], "total": 0, "limit": limit, "offset": offset}}), 200
+        return jsonify({"status": "degraded", "data": []}), 200
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
 
@@ -238,7 +236,7 @@ def get_tracked_listings():
 
         return jsonify({"status": "success", "data": listings})
     except psycopg2.OperationalError:
-        return jsonify({"status": "degraded", "data": {"items": [], "total": 0, "limit": limit, "offset": offset}}), 200
+        return jsonify({"status": "degraded", "data": []}), 200
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
 
@@ -282,6 +280,6 @@ def approve_and_execute_batch():
             }
         })
     except psycopg2.OperationalError:
-        return jsonify({"status": "degraded", "data": {"items": [], "total": 0, "limit": limit, "offset": offset}}), 200
+        return jsonify({"status": "degraded", "message": "Database tunnel offline (port 15432/15433)."}), 503
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500

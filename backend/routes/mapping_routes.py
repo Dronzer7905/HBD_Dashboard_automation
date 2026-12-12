@@ -275,9 +275,44 @@ def auto_link_listings():
 @jwt_required(locations=['headers'])
 @api_errors
 def approve_listing_products(listing_id):
-    """Approve product linkage for a specific listing."""
+    """Persist explicit product or product-category linkage for a specific listing."""
     identity = authorized_user('MAPPING_APPROVER_IDS')
-    return jsonify(status='success', message=f'Products successfully approved for listing #{listing_id}')
+    data = body()
+    result, msg = bpm_service.save_listing_product_mapping(
+        listing_id=listing_id,
+        product_category_ids=data.get('product_category_ids'),
+        product_ids=data.get('product_ids'),
+        status=data.get('status', 'APPROVED'),
+        actor_id=identity,
+        notes=data.get('notes'),
+    )
+    if result is None:
+        return jsonify(status='error', message=msg), 404
+    if result is False:
+        return jsonify(status='error', message=msg), 400
+    return jsonify(status='success', data=result, message=msg)
+
+
+@mapping_bp.route('/listings/<int:listing_id>/mappings', methods=['PUT'])
+@jwt_required(locations=['headers'])
+@api_errors
+def update_listing_mappings(listing_id):
+    """Approve or reject explicit product/category mappings for a single listing."""
+    identity = authorized_user('MAPPING_APPROVER_IDS')
+    data = body()
+    result, msg = bpm_service.save_listing_product_mapping(
+        listing_id=listing_id,
+        product_category_ids=data.get('product_category_ids'),
+        product_ids=data.get('product_ids'),
+        status=data.get('status', 'APPROVED'),
+        actor_id=identity,
+        notes=data.get('notes'),
+    )
+    if result is None:
+        return jsonify(status='error', message=msg), 404
+    if result is False:
+        return jsonify(status='error', message=msg), 400
+    return jsonify(status='success', data=result, message=msg)
 
 
 # ═══════════════════════════════════════════════════════════════════════

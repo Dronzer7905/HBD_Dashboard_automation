@@ -130,6 +130,7 @@ from routes.listing_upload_routes import listing_upload_bp
 from routes.product_report_routes import product_report_bp
 from routes.data_cleaning_routes import data_cleaning_bp
 from routes.category_mapping_routes import category_mapping_bp
+from routes.category_coverage_routes import category_coverage_bp
 from routes.mapping_routes import mapping_bp
 from routes.master_category_routes import master_category_bp
 from routes.dynamic_tier_routes import dynamic_tier_bp
@@ -138,6 +139,7 @@ from routes.hbd_reports_routes import hbd_reports_bp
 from routes.hbd_cha_alignment_routes import hbd_cha_alignment_bp
 from routes.ingestion_routes import ingestion_bp
 from routes.sync_control_routes import sync_control_bp
+from routes.readiness_matrix_routes import readiness_matrix_bp
 
 # --- Initialize App ---
 load_dotenv(override=True)
@@ -372,10 +374,12 @@ def protect_all_routes():
         or normalized_path.startswith('/api/scrape_blinkit')
         or normalized_path.startswith('/api/master-categories')
         or normalized_path.startswith('/api/category-mapping')
+        or normalized_path.startswith('/api/category-coverage')
         or normalized_path.startswith('/api/mapping')
         or normalized_path.startswith('/api/cleaning')
         or normalized_path.startswith('/api/tiers')
         or normalized_path.startswith('/api/sync-control')
+        or normalized_path.startswith('/api/readiness-matrix')
     ):
         return None
 
@@ -421,6 +425,7 @@ app.register_blueprint(listing_upload_bp, url_prefix="/api/listing-upload")
 app.register_blueprint(product_report_bp, url_prefix="/api/product-report")
 app.register_blueprint(data_cleaning_bp, url_prefix="/api/cleaning")
 app.register_blueprint(category_mapping_bp, url_prefix="/api/category-mapping")
+app.register_blueprint(category_coverage_bp, url_prefix="/api/category-coverage")
 app.register_blueprint(mapping_bp, url_prefix="/api/mapping")
 app.register_blueprint(master_category_bp, url_prefix="/api/master-categories")
 app.register_blueprint(dynamic_tier_bp)
@@ -432,6 +437,7 @@ app.register_blueprint(
 app.register_blueprint(hbd_reports_bp, url_prefix="/api/hbd-reports")
 app.register_blueprint(ingestion_bp, url_prefix="/api")
 app.register_blueprint(sync_control_bp, url_prefix="/api/sync-control")
+app.register_blueprint(readiness_matrix_bp, url_prefix="/api/readiness-matrix")
 
 # --- Register Listing & Product Blueprints (Batch) ---
 blueprints_listing = [

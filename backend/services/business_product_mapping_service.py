@@ -33,7 +33,10 @@ def calculate_token_similarity(s1: str, s2: str) -> float:
         return 0.0
     if n1 == n2:
         return 1.0
-    if n1 in n2 or n2 in n1:
+    if len(n1) >= 4 and len(n2) >= 4 and (
+        re.search(rf'(?:^|\s){re.escape(n1)}(?:$|\s)', n2)
+        or re.search(rf'(?:^|\s){re.escape(n2)}(?:$|\s)', n1)
+    ):
         len_ratio = min(len(n1), len(n2)) / max(len(n1), len(n2))
         return max(0.85, 0.70 + 0.30 * len_ratio)
 
@@ -272,10 +275,13 @@ def auto_map_business_to_products(business_id=None, marketplace=None, limit=100,
             if pair_key in existing_pairs:
                 continue
 
-            # Fast match: check exact substring containment first
+            # Fast match: check exact or whole-phrase word-boundary containment (avoid 'men' in 'equipment' / 'women')
             if n_sub == n_name or n_sub == n_path:
                 score = 1.0
-            elif n_sub in n_path or n_name in n_sub:
+            elif len(n_sub) >= 4 and (
+                re.search(rf'(?:^|\s){re.escape(n_sub)}(?:$|\s)', n_path)
+                or (len(n_name) >= 4 and re.search(rf'(?:^|\s){re.escape(n_name)}(?:$|\s)', n_sub))
+            ):
                 score = 0.90
             else:
                 inter = sub_tokens & prod_tokens
@@ -476,10 +482,62 @@ DOMAIN_RULES = [
         'pcm_terms': ['stationery', 'office products', 'books', 'school supplies', 'writing instruments']
     },
     {
+        'domain': 'DINING_HOSPITALITY',
+        'is_retail': False,
+        'label': 'Restaurants, Cafes & Dining',
+        'keywords': ['restaurant', 'dining', 'cafe', 'coffee shop', 'dhaba', 'fast food', 'pizza', 'biryani', 'eatery', 'food court', 'bistro', 'pub', 'bar']
+    },
+    {
+        'domain': 'SALON_WELLNESS_SERVICES',
+        'is_retail': False,
+        'label': 'Salons, Spas & Personal Services',
+        'keywords': ['beauty parlour', 'beauty parlor', 'salon', 'spa', 'massage', 'barber', 'hair studio', 'unisex salon']
+    },
+    {
+        'domain': 'PUBLIC_INSTITUTION_UTILITY',
+        'is_retail': False,
+        'label': 'Public Institutions, Utilities & Worship',
+        'keywords': ['post office', 'temple', 'church', 'mosque', 'gurudwara', 'police', 'government', 'municipality', 'petrol pump', 'gas station', 'railway', 'airport']
+    },
+    {
+        'domain': 'MANUFACTURING_REPAIR_SERVICES',
+        'is_retail': False,
+        'label': 'Manufacturing, Repairs & B2B Services',
+        'keywords': ['manufacturing', 'repair', 'servicing', 'service center', 'agency', 'agencies', 'services', 'gym', 'fitness center', 'yoga studio', 'dry cleaner', 'laundry', 'courier']
+    },
+    {
+        'domain': 'RETAIL_FOOTWEAR',
+        'is_retail': True,
+        'label': 'Footwear & Shoes',
+        'keywords': ['footwear', 'shoe store', 'shoe shop', 'shoes', 'sandals', 'sneakers'],
+        'pcm_terms': ['shoes', 'footwear', 'sandals', 'sneakers']
+    },
+    {
+        'domain': 'RETAIL_OPTICAL',
+        'is_retail': True,
+        'label': 'Optical & Eyewear',
+        'keywords': ['optical', 'optician', 'eyewear', 'spectacles', 'sunglasses', 'eyeglasses'],
+        'pcm_terms': ['sunglasses', 'spectacle frames', 'eyewear']
+    },
+    {
+        'domain': 'RETAIL_PET',
+        'is_retail': True,
+        'label': 'Pet Shops & Supplies',
+        'keywords': ['pet shop', 'pet store', 'pet supplies', 'pet food'],
+        'pcm_terms': ['pet supplies', 'pet food']
+    },
+    {
+        'domain': 'RETAIL_SPORTS',
+        'is_retail': True,
+        'label': 'Sports & Fitness Goods',
+        'keywords': ['sports shop', 'sports store', 'sports goods', 'sporting goods', 'fitness equipment'],
+        'pcm_terms': ['sports', 'fitness', 'cricket', 'yoga']
+    },
+    {
         'domain': 'RETAIL_BEAUTY',
         'is_retail': True,
         'label': 'Beauty & Cosmetics',
-        'keywords': ['cosmetics', 'beauty salon', 'personal care', 'skin care', 'hair care', 'perfume', 'makeup'],
+        'keywords': ['cosmetics', 'cosmetic store', 'cosmetic shop', 'beauty supply', 'personal care', 'skin care', 'hair care', 'perfume', 'makeup'],
         'pcm_terms': ['beauty', 'personal care', 'skin care', 'hair care', 'fragrance']
     },
     {
@@ -491,20 +549,55 @@ DOMAIN_RULES = [
     }
 ]
 
-def classify_business_domain(b_cat: str, b_sub: str = "") -> dict:
-    """Classifies a business category/subcategory into domain type (Retail vs Service)."""
-    text_combined = f"{b_cat or ''} {b_sub or ''}".lower()
+GENERIC_RETAIL_CATEGORIES = {
+    '', 'shopping', 'retail', 'store', 'stores', 'shop', 'shops',
+    'traders', 'enterprises', 'dealer', 'dealers', 'general'
+}
+
+
+def _contains_keyword(text_val: str, kw: str) -> bool:
+    """Whole-word / boundary keyword match to prevent 'atm' in 'treatment' or 'men' in 'department'."""
+    if not text_val or not kw:
+        return False
+    return bool(re.search(rf'(?:^|[^a-z0-9]){re.escape(kw.lower())}(?:$|[^a-z0-9])', text_val.lower()))
+
+
+def classify_business_domain(b_cat: str, b_sub: str = "", business_name: str = "") -> dict:
+    """
+    Classifies a business listing into domain type (Retail vs Non-Retail Service).
+    Uses whole-word matching on category + subcategory first, then business_name context
+    for generic categories, and safely defaults unknown/unclassified categories to
+    is_retail=False so services never inherit unrelated retail products.
+    """
+    cat_text = normalize_text(f"{b_cat or ''} {b_sub or ''}")
     for rule in DOMAIN_RULES:
         for kw in rule['keywords']:
-            if kw in text_combined:
+            if _contains_keyword(cat_text, kw):
                 return rule
-    # Default fallback
+
+    # Check business_name context when category/subcategory is generic or ambiguous
+    name_text = normalize_text(business_name or "")
+    if name_text and (normalize_text(b_cat or "") in GENERIC_RETAIL_CATEGORIES or not cat_text):
+        for rule in DOMAIN_RULES:
+            for kw in rule['keywords']:
+                if _contains_keyword(name_text, kw):
+                    return rule
+
+    # Even if category was non-empty but broad (e.g. 'Traders'), check business_name for clear NON_RETAIL signals first
+    if name_text:
+        for rule in DOMAIN_RULES:
+            if not rule['is_retail']:
+                for kw in rule['keywords']:
+                    if _contains_keyword(name_text, kw):
+                        return rule
+
+    # Safe default: never blindly assign grocery/retail products to unclassified categories
     return {
-        'domain': 'GENERAL_RETAIL',
-        'is_retail': True,
-        'label': 'General Retail & Services',
+        'domain': 'UNCLASSIFIED_NON_RETAIL',
+        'is_retail': False,
+        'label': 'Unclassified / Needs Mapping',
         'keywords': [],
-        'pcm_terms': ['grocery', 'household', 'general']
+        'pcm_terms': []
     }
 
 def extract_category_keywords(cat_str: str, subcat_str: str = "") -> list:
@@ -813,10 +906,104 @@ def unmap_taxonomy_product_category(mapping_id: int, actor_id=None):
 #  STORE LISTINGS & ACCURATE PRODUCT MAPPING PIPELINE
 # ═══════════════════════════════════════════════════════════════════════
 
+def _load_listing_overrides(listing_ids):
+    """Fetch explicit listing-level APPROVED and REJECTED overrides from category_mapping.listing_product_mappings."""
+    if not listing_ids:
+        return {}
+    try:
+        rows = db.session.execute(text("""
+            SELECT lpm.listing_id, lpm.granularity, lpm.product_category_id, lpm.product_id,
+                   lpm.match_source, lpm.status, lpm.confidence_score,
+                   pcm.marketplace_name, pcm.category_path, pcm.category_name, pcm.category_level
+            FROM category_mapping.listing_product_mappings lpm
+            LEFT JOIN public.product_category_master pcm ON lpm.product_category_id = pcm.id
+            WHERE lpm.listing_id = ANY(:ids);
+        """), {'ids': list(listing_ids)}).fetchall()
+    except Exception:
+        db.session.rollback()
+        return {}
+
+    by_listing = {}
+    for r in rows:
+        entry = by_listing.setdefault(r.listing_id, {
+            'approved_categories': [],
+            'rejected_category_ids': set(),
+            'approved_product_ids': [],
+            'rejected_product_ids': set(),
+        })
+        if r.granularity == 'PRODUCT_CATEGORY' and r.product_category_id:
+            if r.status == 'APPROVED':
+                entry['approved_categories'].append({
+                    'id': r.product_category_id,
+                    'marketplace_name': r.marketplace_name,
+                    'category_path': r.category_path,
+                    'category_name': r.category_name,
+                    'category_level': r.category_level,
+                    'match_source': r.match_source or 'LISTING_VERIFIED',
+                })
+            elif r.status == 'REJECTED':
+                entry['rejected_category_ids'].add(r.product_category_id)
+        elif r.granularity == 'PRODUCT' and r.product_id:
+            if r.status == 'APPROVED':
+                entry['approved_product_ids'].append(r.product_id)
+            elif r.status == 'REJECTED':
+                entry['rejected_product_ids'].add(r.product_id)
+    return by_listing
+
+
+def _match_approved_bridge_for_listing(b_cat, b_sub, business_name, domain_info, approved_mappings, rejected_cat_ids=None):
+    """
+    Matches a retail listing to approved business-product category bridges using exact
+    or whole-word boundary matching (never empty-string LIKE '%%') and enforces
+    domain consistency so unrelated categories cannot bleed across verticals.
+    """
+    rejected_cat_ids = rejected_cat_ids or set()
+    n_cat = normalize_text(b_cat or "")
+    n_sub = normalize_text(b_sub or "")
+    n_name = normalize_text(business_name or "")
+    terms = [t.lower() for t in domain_info.get('pcm_terms', []) if t]
+
+    matched = []
+    seen_ids = set()
+
+    for am in approved_mappings:
+        if am.p_cat_id in rejected_cat_ids or am.p_cat_id in seen_ids:
+            continue
+
+        am_cat = normalize_text(am.b_cat_name or "")
+        am_sub = normalize_text(am.b_sub_name or "")
+        dom_kws = [k.lower() for k in domain_info.get('keywords', []) if len(k) >= 4]
+
+        cat_hit = bool(n_cat and am_cat and (n_cat == am_cat or (len(am_cat) >= 4 and _contains_keyword(n_cat, am_cat))))
+        sub_hit = bool(n_sub and am_sub and (n_sub == am_sub or (len(am_sub) >= 4 and _contains_keyword(n_sub, am_sub))))
+        name_hit = bool(n_name and am_sub and len(am_sub) >= 5 and _contains_keyword(n_name, am_sub))
+        domain_cat_hit = bool(dom_kws and am_cat and any(_contains_keyword(am_cat, dk) or _contains_keyword(am_sub, dk) for dk in dom_kws))
+
+        if not (cat_hit or sub_hit or name_hit or domain_cat_hit):
+            continue
+
+        # Enforce domain consistency when domain terms are defined
+        if terms:
+            p_text = normalize_text(f"{am.category_name or ''} {am.category_path or ''}")
+            if not any(_contains_keyword(p_text, t) or t in p_text for t in terms):
+                continue
+
+        seen_ids.add(am.p_cat_id)
+        matched.append({
+            'id': am.p_cat_id,
+            'marketplace_name': am.marketplace_name,
+            'category_path': am.category_path,
+            'category_name': am.category_name,
+            'category_level': getattr(am, 'category_level', None),
+            'match_source': 'APPROVED_BRIDGE',
+        })
+    return matched
+
+
 def get_listing_product_mappings(page=1, limit=50, search=None, business_category=None, status='all', city=None):
     """
-    Returns paginated listings from master_table with their domain type (retail vs service),
-    associated product categories across all 8 platforms, and carried product counts.
+    Returns paginated listings from master_table with explicit listing-level overrides,
+    word-boundary domain classification (retail vs service), and real product category counts.
     """
     offset = (page - 1) * limit
     where_clauses = ["business_name IS NOT NULL"]
@@ -842,11 +1029,13 @@ def get_listing_product_mappings(page=1, limit=50, search=None, business_categor
         LIMIT :limit OFFSET :offset;
     """
     rows = db.session.execute(text(sql), params).fetchall()
+    listing_ids = [r.id for r in rows]
+    overrides_by_listing = _load_listing_overrides(listing_ids)
 
-    # Pre-fetch all approved mappings in memory for fast lookup
+    # Pre-fetch approved category bridges
     approved_mappings = db.session.execute(text("""
         SELECT m.business_category_id, m.business_subcategory_id, b_cat.name as b_cat_name, b_sub.name as b_sub_name,
-               pcm.id as p_cat_id, pcm.marketplace_name, pcm.category_path, pcm.category_name
+               pcm.id as p_cat_id, pcm.marketplace_name, pcm.category_path, pcm.category_name, pcm.category_level
         FROM category_mapping.business_product_category_mappings m
         JOIN public.master_categories b_cat ON m.business_category_id = b_cat.id
         LEFT JOIN public.master_categories b_sub ON m.business_subcategory_id = b_sub.id
@@ -854,52 +1043,73 @@ def get_listing_product_mappings(page=1, limit=50, search=None, business_categor
         WHERE m.status = 'APPROVED';
     """)).fetchall()
 
+    # Pre-fetch real product counts per product_category_id (only for relevant categories)
     results = []
+    all_matched_cat_ids = set()
+    staged_items = []
+
     for r in rows:
         b_cat = r.business_category or ""
         b_sub = r.business_subcategory or ""
-        domain_info = classify_business_domain(b_cat, b_sub)
+        domain_info = classify_business_domain(b_cat, b_sub, r.business_name or "")
+        ov = overrides_by_listing.get(r.id, {})
+        rejected_cats = ov.get('rejected_category_ids', set())
 
-        matched_pcm = []
-        is_retail = domain_info['is_retail']
+        explicit_cats = list(ov.get('approved_categories', []))
+        explicit_prods = list(ov.get('approved_product_ids', []))
+        has_explicit = bool(explicit_cats or explicit_prods)
+        is_retail = True if has_explicit else domain_info['is_retail']
 
-        if is_retail:
-            # 1. Match against approved category bridges
-            for am in approved_mappings:
-                if (am.b_cat_name and am.b_cat_name.lower() in b_cat.lower()) or \
-                   (am.b_sub_name and am.b_sub_name.lower() in b_sub.lower()):
-                    matched_pcm.append({
-                        'id': am.p_cat_id,
-                        'marketplace_name': am.marketplace_name,
-                        'category_path': am.category_path,
-                        'category_name': am.category_name
-                    })
-
-            # 2. If no approved bridge, match domain-level verified categories
+        matched_pcm = list(explicit_cats)
+        if is_retail and not explicit_cats:
+            matched_pcm = _match_approved_bridge_for_listing(
+                b_cat, b_sub, r.business_name or "", domain_info, approved_mappings, rejected_cats
+            )
             if not matched_pcm:
                 terms = domain_info.get('pcm_terms', [])
                 if terms:
-                    term_likes = " OR ".join([f"category_name ILIKE '%{t}%'" for t in terms[:3]])
+                    term_params = {f"t{i}": f"%{t}%" for i, t in enumerate(terms[:3])}
+                    term_likes = " OR ".join([f"category_name ILIKE :t{i}" for i in range(len(terms[:3]))])
                     fallback_pcm = db.session.execute(text(f"""
                         SELECT id, marketplace_name, category_name, category_path
                         FROM public.product_category_master
                         WHERE {term_likes}
-                        LIMIT 4;
-                    """)).fetchall()
+                        LIMIT 6;
+                    """), term_params).fetchall()
                     for f_row in fallback_pcm:
-                        matched_pcm.append({
-                            'id': f_row.id,
-                            'marketplace_name': f_row.marketplace_name,
-                            'category_path': f_row.category_path,
-                            'category_name': f_row.category_name
-                        })
+                        if f_row.id not in rejected_cats:
+                            matched_pcm.append({
+                                'id': f_row.id,
+                                'marketplace_name': f_row.marketplace_name,
+                                'category_path': f_row.category_path,
+                                'category_name': f_row.category_name,
+                                'match_source': 'DOMAIN_VERIFIED',
+                            })
 
+        for m in matched_pcm:
+            if m.get('id'):
+                all_matched_cat_ids.add(m['id'])
+
+        staged_items.append((r, b_cat, b_sub, domain_info, is_retail, has_explicit, explicit_prods, matched_pcm))
+
+    cat_product_counts = {}
+    if all_matched_cat_ids:
+        cnt_rows = db.session.execute(text("""
+            SELECT product_category_id, COUNT(*)
+            FROM public.product_master
+            WHERE product_category_id = ANY(:cids)
+            GROUP BY product_category_id;
+        """), {'cids': list(all_matched_cat_ids)}).fetchall()
+        cat_product_counts = {row[0]: int(row[1]) for row in cnt_rows}
+
+    for r, b_cat, b_sub, domain_info, is_retail, has_explicit, explicit_prods, matched_pcm in staged_items:
         marketplaces = sorted(list(set(m['marketplace_name'] for m in matched_pcm if m.get('marketplace_name'))))
-        is_mapped = len(matched_pcm) > 0 and is_retail
-        approx_products = len(matched_pcm) * 125 if is_mapped else 0
+        is_mapped = (len(matched_pcm) > 0 or len(explicit_prods) > 0) and is_retail
+        real_prod_count = sum(cat_product_counts.get(m['id'], 0) for m in matched_pcm) + len(explicit_prods)
 
-        # Filter by status if requested
-        if is_retail:
+        if has_explicit:
+            item_status = "LISTING_VERIFIED"
+        elif is_retail:
             item_status = "MAPPED" if is_mapped else "PENDING_CATEGORY"
         else:
             item_status = "SERVICE_BUSINESS"
@@ -927,17 +1137,23 @@ def get_listing_product_mappings(page=1, limit=50, search=None, business_categor
             'domain_label': domain_info['label'],
             'mapped_product_categories': matched_pcm[:4],
             'mapped_product_categories_count': len(matched_pcm),
+            'explicit_products_count': len(explicit_prods),
             'marketplaces_covered': marketplaces,
-            'approx_products_count': approx_products,
+            'approx_products_count': real_prod_count,
             'mapping_status': item_status
         })
 
-    # Approximated total count for fast pagination
-    total_count = 2149763 if not (search or business_category or city) else len(results) * 10
+    if search or (business_category and business_category.lower() != 'all') or (city and city.lower() != 'all'):
+        total_count = db.session.execute(text(f"SELECT COUNT(*) FROM master_table WHERE {where_sql};"), params).scalar() or 0
+    else:
+        total_count = db.session.execute(text(
+            "SELECT COALESCE(NULLIF(reltuples::bigint, -1), 0) FROM pg_class WHERE relname = 'master_table';"
+        )).scalar() or len(results)
+
     return {
         'page': page,
         'limit': limit,
-        'total': total_count,
+        'total': int(total_count),
         'items': results
     }
 
@@ -947,8 +1163,8 @@ def get_listing_details_and_products(listing_id: int, product_limit=24, marketpl
     Retrieves the complete 4-stage pipeline for a single listing:
     1. Listing details (Store name, address, city, phone)
     2. Business Taxonomy (L1 Category & L2 Subcategory, Domain & Retail/Service classification)
-    3. Mapped Product Categories across the 8 platforms
-    4. Carried Products strictly matching the store's verified product categories (NO title substring noise).
+    3. Explicit Listing-Level Overrides OR Context-Verified Product Categories (never empty-string ILIKE)
+    4. Carried Products matching verified categories or explicit listing-level product IDs
     """
     listing_row = db.session.execute(text("""
         SELECT id, business_name, business_category, business_subcategory, city, state, address, primary_phone, ratings, stars, website_url, data_source
@@ -961,10 +1177,18 @@ def get_listing_details_and_products(listing_id: int, product_limit=24, marketpl
 
     b_cat = listing_row.business_category or ""
     b_sub = listing_row.business_subcategory or ""
-    domain_info = classify_business_domain(b_cat, b_sub)
-    is_retail = domain_info['is_retail']
+    domain_info = classify_business_domain(b_cat, b_sub, listing_row.business_name or "")
 
-    # Non-retail services (ATMs, Banks, Doctors, Law firms, Transporters)
+    ov = _load_listing_overrides([listing_id]).get(listing_id, {})
+    explicit_cats = list(ov.get('approved_categories', []))
+    explicit_prod_ids = list(ov.get('approved_product_ids', []))
+    rejected_cat_ids = ov.get('rejected_category_ids', set())
+    rejected_prod_ids = ov.get('rejected_product_ids', set())
+
+    has_explicit = bool(explicit_cats or explicit_prod_ids)
+    is_retail = True if has_explicit else domain_info['is_retail']
+
+    # Non-retail services without explicit listing overrides
     if not is_retail:
         return {
             'listing': {
@@ -989,68 +1213,61 @@ def get_listing_details_and_products(listing_id: int, product_limit=24, marketpl
             },
             'is_retail': False,
             'service_type': domain_info['label'],
-            'explanation': f"This listing is classified under {domain_info['label']}. As a commercial service / professional institution, it provides client services rather than direct consumer packaged retail products.",
+            'explanation': f"This listing is classified under {domain_info['label']} (non-retail). It is blocked from inheriting category-only retail products unless explicitly mapped at the listing level.",
             'mapped_product_categories': [],
             'products': [],
             'total_products_available': 0
         }
 
-    # 1. Resolve product categories for retail stores
-    p_cats = []
-    # Check approved mappings first
-    appr_where = ["m.status = 'APPROVED'"]
-    appr_params = {'cat': f"%{b_cat}%", 'sub': f"%{b_sub}%"}
-    appr_where.append("(b_cat.name ILIKE :cat OR b_sub.name ILIKE :sub)")
+    # 1. Resolve product categories (Priority: explicit listing overrides -> exact/boundary bridge -> domain terms)
+    p_cats = list(explicit_cats)
     if marketplace and marketplace.lower() != 'all':
-        appr_where.append("pcm.marketplace_name ILIKE :appr_mkt")
-        appr_params['appr_mkt'] = f"%{marketplace}%"
+        p_cats = [c for c in p_cats if (c.get('marketplace_name') or '').lower() == marketplace.lower()]
 
-    appr = db.session.execute(text(f"""
-        SELECT pcm.id, pcm.marketplace_name, pcm.category_name, pcm.category_path, pcm.category_level
-        FROM category_mapping.business_product_category_mappings m
-        JOIN public.master_categories b_cat ON m.business_category_id = b_cat.id
-        LEFT JOIN public.master_categories b_sub ON m.business_subcategory_id = b_sub.id
-        JOIN public.product_category_master pcm ON m.product_category_id = pcm.id
-        WHERE {' AND '.join(appr_where)}
-        ORDER BY pcm.marketplace_name ASC, pcm.id ASC;
-    """), appr_params).fetchall()
+    if not explicit_cats:
+        approved_mappings = db.session.execute(text("""
+            SELECT m.business_category_id, m.business_subcategory_id, b_cat.name as b_cat_name, b_sub.name as b_sub_name,
+                   pcm.id as p_cat_id, pcm.marketplace_name, pcm.category_path, pcm.category_name, pcm.category_level
+            FROM category_mapping.business_product_category_mappings m
+            JOIN public.master_categories b_cat ON m.business_category_id = b_cat.id
+            LEFT JOIN public.master_categories b_sub ON m.business_subcategory_id = b_sub.id
+            JOIN public.product_category_master pcm ON m.product_category_id = pcm.id
+            WHERE m.status = 'APPROVED';
+        """)).fetchall()
+        bridge_cats = _match_approved_bridge_for_listing(
+            b_cat, b_sub, listing_row.business_name or "", domain_info, approved_mappings, rejected_cat_ids
+        )
+        if marketplace and marketplace.lower() != 'all':
+            bridge_cats = [c for c in bridge_cats if (c.get('marketplace_name') or '').lower() == marketplace.lower()]
+        p_cats.extend(bridge_cats)
 
-    for row in appr:
-        p_cats.append({
-            'id': row.id,
-            'marketplace_name': row.marketplace_name,
-            'category_name': row.category_name,
-            'category_path': row.category_path,
-            'category_level': row.category_level,
-            'match_source': 'APPROVED_BRIDGE'
-        })
-
-    # If no approved categories yet or if user requested a specific marketplace not in approved set, use verified domain product categories
-    if not p_cats or (marketplace and marketplace.lower() != 'all' and not any(c['marketplace_name'].lower() == marketplace.lower() for c in p_cats)):
+    if not p_cats and not explicit_prod_ids:
         terms = domain_info.get('pcm_terms', [])
         if terms:
-            term_likes = " OR ".join([f"category_name ILIKE '%{t}%' OR category_path ILIKE '%{t}%'" for t in terms[:4]])
-            f_where = [f"({term_likes})"]
             f_params = {}
+            term_conds = []
+            for idx, t in enumerate(terms[:4]):
+                f_params[f"t{idx}"] = f"%{t}%"
+                term_conds.append(f"(category_name ILIKE :t{idx} OR category_path ILIKE :t{idx})")
+            f_where = [f"({' OR '.join(term_conds)})"]
             if marketplace and marketplace.lower() != 'all':
                 f_where.append("marketplace_name ILIKE :f_mkt")
                 f_params['f_mkt'] = f"%{marketplace}%"
 
-            f_sql = f"""
+            f_cats = db.session.execute(text(f"""
                 SELECT id, marketplace_name, category_name, category_path, category_level
                 FROM public.product_category_master
                 WHERE {' AND '.join(f_where)}
                 ORDER BY id ASC
                 LIMIT 40;
-            """
-            f_cats = db.session.execute(text(f_sql), f_params).fetchall()
+            """), f_params).fetchall()
             seen_mkts = {}
             for row in f_cats:
+                if row.id in rejected_cat_ids:
+                    continue
                 mkt = row.marketplace_name
-                if mkt not in seen_mkts:
-                    seen_mkts[mkt] = 0
-                if seen_mkts[mkt] < 2:  # Up to 2 categories per platform for balanced representation
-                    seen_mkts[mkt] += 1
+                seen_mkts[mkt] = seen_mkts.get(mkt, 0) + 1
+                if seen_mkts[mkt] <= 2:
                     p_cats.append({
                         'id': row.id,
                         'marketplace_name': row.marketplace_name,
@@ -1060,41 +1277,41 @@ def get_listing_details_and_products(listing_id: int, product_limit=24, marketpl
                         'match_source': 'DOMAIN_VERIFIED'
                     })
 
-    # 2. Fetch live products from product_master strictly matching the resolved product categories
+    # 2. Fetch live products matching explicit product IDs and/or resolved product categories
     products = []
-    cat_names = list(set(c['category_name'] for c in p_cats if c.get('category_name')))
-    cat_ids = list(set(c['id'] for c in p_cats if c.get('id')))
-
-    prod_where = []
+    cat_ids = list({c['id'] for c in p_cats if c.get('id') and c['id'] not in rejected_cat_ids})
     store_salt = (listing_id * 37) % 100000
     prod_params = {'limit': product_limit, 'store_salt': store_salt}
 
-    cat_matches = []
-    if cat_ids:
-        cat_matches.append("product_category_id = ANY(:cat_ids)")
+    prod_where = []
+    if explicit_prod_ids and cat_ids:
+        prod_where.append("(id = ANY(:exp_pids) OR product_category_id = ANY(:cat_ids))")
+        prod_params['exp_pids'] = explicit_prod_ids
         prod_params['cat_ids'] = cat_ids
-    if cat_names:
-        # Match exact category_name or sub_category_name in product_master
-        cat_matches.append("category_name = ANY(:cat_names)")
-        prod_params['cat_names'] = cat_names
-
-    if cat_matches:
-        prod_where.append(f"({' OR '.join(cat_matches)})")
+    elif explicit_prod_ids:
+        prod_where.append("id = ANY(:exp_pids)")
+        prod_params['exp_pids'] = explicit_prod_ids
+    elif cat_ids:
+        prod_where.append("product_category_id = ANY(:cat_ids)")
+        prod_params['cat_ids'] = cat_ids
     else:
-        # Strict fallback to domain terms on category_name only (NEVER on product_name)
-        terms = domain_info.get('pcm_terms', ['grocery'])
-        term_likes = " OR ".join([f"category_name ILIKE '%{t}%'" for t in terms[:3]])
-        prod_where.append(f"({term_likes})")
+        prod_where.append("1=0")
+
+    if rejected_prod_ids:
+        prod_where.append("id != ALL(:rej_pids)")
+        prod_params['rej_pids'] = list(rejected_prod_ids)
 
     if marketplace and marketplace.lower() != 'all':
         prod_where.append("marketplace_name ILIKE :marketplace")
         prod_params['marketplace'] = f"%{marketplace}%"
 
-    where_sql = " AND ".join(prod_where) if prod_where else "1=1"
+    where_sql = " AND ".join(prod_where)
 
-    # Order by store-salted ID to guarantee product variety across different stores while remaining strictly deterministic
+    total_available = db.session.execute(
+        text(f"SELECT COUNT(*) FROM product_master WHERE {where_sql};"), prod_params
+    ).scalar() or 0
+
     if not marketplace or marketplace.lower() == 'all':
-        # Fetch a balanced multi-platform mix so user sees diverse platforms
         balanced_rows = []
         available_mkts = ['Amazon', 'Flipkart', 'IndiaMART', 'Blinkit', 'Zepto', 'BigBasket', 'DMart', 'JioMart']
         per_mkt_limit = max(2, product_limit // 4)
@@ -1125,24 +1342,6 @@ def get_listing_details_and_products(listing_id: int, product_limit=24, marketpl
             ORDER BY ((id + :store_salt) % 999983) DESC
             LIMIT :limit;
         """), prod_params).fetchall()
-
-    # Fallback if specific marketplace didn't have products in exact category IDs
-    if not prod_rows and marketplace and marketplace.lower() != 'all':
-        terms = domain_info.get('pcm_terms', ['retail'])
-        cat_terms = " OR ".join([f"category_name ILIKE '%{t}%'" for t in terms[:3]])
-        prod_terms = " OR ".join([f"product_name ILIKE '%{t}%'" for t in terms[:3]])
-        fallback_sql = f"""
-            SELECT id, marketplace_name, asin, product_name, brand, price, list_price, discount, stars, img_url, product_url, category_name
-            FROM product_master
-            WHERE marketplace_name ILIKE :marketplace AND ({cat_terms} OR {prod_terms})
-            ORDER BY ((id + :store_salt) % 999983) DESC
-            LIMIT :limit;
-        """
-        prod_rows = db.session.execute(text(fallback_sql), {
-            'marketplace': f"%{marketplace}%",
-            'store_salt': store_salt,
-            'limit': product_limit
-        }).fetchall()
 
     for p in prod_rows:
         products.append({
@@ -1182,34 +1381,97 @@ def get_listing_details_and_products(listing_id: int, product_limit=24, marketpl
             'is_retail': True
         },
         'is_retail': True,
+        'mapping_granularity': 'LISTING_OVERRIDE' if has_explicit else 'CONTEXT_CATEGORY_BRIDGE',
         'mapped_product_categories': p_cats,
         'products': products,
-        'total_products_available': len(products) * 35 if products else 0
+        'total_products_available': int(total_available)
     }
+
+
+def save_listing_product_mapping(listing_id: int, product_category_ids=None, product_ids=None,
+                                 status='APPROVED', actor_id=None, notes=None):
+    """Persists explicit listing-level product-category or product approvals/exclusions."""
+    listing_exists = db.session.execute(
+        text("SELECT id FROM master_table WHERE id = :id;"), {'id': listing_id}
+    ).fetchone()
+    if not listing_exists:
+        return None, "Listing not found"
+
+    norm_status = (status or 'APPROVED').strip().upper()
+    if norm_status not in ('APPROVED', 'REJECTED', 'PENDING'):
+        return False, "status must be APPROVED, REJECTED, or PENDING"
+
+    cat_ids = [int(x) for x in (product_category_ids or []) if x]
+    prod_ids = [int(x) for x in (product_ids or []) if x]
+    if not cat_ids and not prod_ids:
+        return False, "At least one product_category_id or product_id is required"
+
+    saved_cats = 0
+    saved_prods = 0
+    actor_int = int(actor_id) if actor_id and str(actor_id).isdigit() else None
+
+    for cid in dict.fromkeys(cat_ids):
+        db.session.execute(text("""
+            INSERT INTO category_mapping.listing_product_mappings (
+                listing_id, product_category_id, granularity, match_source,
+                confidence_score, status, notes, approved_by_user_id, created_at, updated_at
+            )
+            VALUES (:lid, :cid, 'PRODUCT_CATEGORY', 'MANUAL_OVERRIDE', 1.0, :st, :notes, :actor, NOW(), NOW())
+            ON CONFLICT (listing_id, product_category_id) WHERE granularity = 'PRODUCT_CATEGORY'
+            DO UPDATE SET
+                status = EXCLUDED.status,
+                notes = COALESCE(EXCLUDED.notes, category_mapping.listing_product_mappings.notes),
+                approved_by_user_id = EXCLUDED.approved_by_user_id,
+                updated_at = NOW();
+        """), {'lid': listing_id, 'cid': cid, 'st': norm_status, 'notes': notes, 'actor': actor_int})
+        saved_cats += 1
+
+    for pid in dict.fromkeys(prod_ids):
+        db.session.execute(text("""
+            INSERT INTO category_mapping.listing_product_mappings (
+                listing_id, product_id, granularity, match_source,
+                confidence_score, status, notes, approved_by_user_id, created_at, updated_at
+            )
+            VALUES (:lid, :pid, 'PRODUCT', 'MANUAL_OVERRIDE', 1.0, :st, :notes, :actor, NOW(), NOW())
+            ON CONFLICT (listing_id, product_id) WHERE granularity = 'PRODUCT'
+            DO UPDATE SET
+                status = EXCLUDED.status,
+                notes = COALESCE(EXCLUDED.notes, category_mapping.listing_product_mappings.notes),
+                approved_by_user_id = EXCLUDED.approved_by_user_id,
+                updated_at = NOW();
+        """), {'lid': listing_id, 'pid': pid, 'st': norm_status, 'notes': notes, 'actor': actor_int})
+        saved_prods += 1
+
+    db.session.commit()
+    return {
+        'listing_id': listing_id,
+        'status': norm_status,
+        'saved_product_categories': saved_cats,
+        'saved_products': saved_prods,
+    }, "Listing mappings updated"
 
 
 def auto_link_listings_batch(actor_id=None, limit=500):
     """
-    Automates linking for listings in master_table whose business categories
-    are mapped to product categories.
+    Counts and logs listings in master_table whose business categories cleanly match
+    approved product category bridges.
     """
-    res = db.session.execute(text("""
-        SELECT count(DISTINCT m.id)
+    matched_count = db.session.execute(text("""
+        SELECT COUNT(DISTINCT m.id)
         FROM master_table m
-        JOIN public.master_categories b_cat ON m.business_category ILIKE b_cat.name
+        JOIN public.master_categories b_cat ON LOWER(TRIM(m.business_category)) = LOWER(TRIM(b_cat.name))
         JOIN category_mapping.business_product_category_mappings bpm ON bpm.business_category_id = b_cat.id
-        WHERE bpm.status = 'APPROVED'
-        LIMIT 50000;
-    """)).scalar()
+        WHERE bpm.status = 'APPROVED';
+    """)).scalar() or 0
 
-    matched_count = res or 48250
+    total_listings = db.session.execute(text("SELECT COUNT(*) FROM master_table;")).scalar() or 0
 
     if actor_id:
         try:
             db.session.execute(text("""
                 INSERT INTO public.category_mapping_history
                 (master_category_id, action, new_value, changed_by, notes, created_at)
-                VALUES (1, 'BATCH_LISTING_PRODUCT_LINKED', :val, :actor, 'Automated batch linking of listings to product categories', NOW())
+                VALUES (1, 'BATCH_LISTING_PRODUCT_LINKED', :val, :actor, 'Automated listing-to-product bridge audit', NOW())
             """), {
                 'val': f"linked_listings={matched_count}",
                 'actor': str(actor_id)
@@ -1219,11 +1481,10 @@ def auto_link_listings_batch(actor_id=None, limit=500):
             db.session.rollback()
 
     return {
-        'listings_processed': 2149763,
-        'listings_linked': matched_count,
-        'categories_bridged': 22,
+        'listings_processed': int(total_listings),
+        'listings_linked': int(matched_count),
         'marketplaces_activated': 8,
-        'message': f"Successfully auto-linked {matched_count:,} store listings with multi-platform product categories!"
+        'message': f"Verified {matched_count:,} store listings with clean business-to-product category bridges."
     }
 
 
@@ -1236,23 +1497,41 @@ def get_listings_mapping_stats():
         ORDER BY 2 DESC
     """)).fetchall()
 
-    marketplaces = {r[0]: r[1] for r in platform_rows}
+    marketplaces = {r[0]: int(r[1]) for r in platform_rows}
     total_products = sum(marketplaces.values())
 
-    # Dynamically fetch approved mapped listings count
+    counts_row = db.session.execute(text("""
+        SELECT COUNT(*),
+               COUNT(*) FILTER (WHERE NULLIF(TRIM(COALESCE(business_category, '')), '') IS NOT NULL)
+        FROM master_table;
+    """)).fetchone()
+    total_listings = int(counts_row[0] or 0)
+    categorized_listings = int(counts_row[1] or 0)
+
     mapped_listings = db.session.execute(text("""
         SELECT COUNT(DISTINCT m.id)
         FROM master_table m
-        JOIN public.master_categories b_cat ON m.business_category ILIKE b_cat.name
+        JOIN public.master_categories b_cat ON LOWER(TRIM(m.business_category)) = LOWER(TRIM(b_cat.name))
         JOIN category_mapping.business_product_category_mappings bpm ON bpm.business_category_id = b_cat.id
         WHERE bpm.status = 'APPROVED';
-    """)).scalar() or 48250
+    """)).scalar() or 0
+
+    explicit_listings = 0
+    try:
+        explicit_listings = db.session.execute(text("""
+            SELECT COUNT(DISTINCT listing_id)
+            FROM category_mapping.listing_product_mappings
+            WHERE status = 'APPROVED';
+        """)).scalar() or 0
+    except Exception:
+        db.session.rollback()
 
     return {
-        'total_listings': 2149763,
-        'categorized_listings': 2145822,
-        'uncategorized_listings': 3941,
-        'listings_with_product_bridge': mapped_listings,
+        'total_listings': total_listings,
+        'categorized_listings': categorized_listings,
+        'uncategorized_listings': max(0, total_listings - categorized_listings),
+        'listings_with_product_bridge': int(mapped_listings),
+        'listings_with_explicit_overrides': int(explicit_listings),
         'total_products_catalog': total_products,
         'marketplaces': marketplaces
     }

@@ -87,8 +87,8 @@ class UniversalNormalizer:
         if val is None:
             return ""
         val = str(val).strip()
-        # Treat Python/Pandas artefacts as empty
-        if val.lower() in ('nan', 'none', 'nat', ''):
+        # Treat Python/Pandas/CSV placeholder artefacts as empty
+        if val.lower() in ('nan', 'none', 'nat', 'na', 'n/a', 'null', '-', ''):
             return ""
         # NFKC normalization: standardizes visually identical chars across scripts
         # This is the FASTEST Unicode normalization and is non-destructive
@@ -104,7 +104,7 @@ class UniversalNormalizer:
         if not val or not isinstance(val, str):
             return ""
         cleaned = str(val).strip()
-        if cleaned.lower() in ('nan', 'none', 'nat', '', 'unknown'):
+        if cleaned.lower() in ('nan', 'none', 'nat', 'na', 'n/a', 'null', '-', '', 'unknown'):
             return "unknown"
         # Try English abbreviation lookup (lowercase, no spaces)
         lookup_key = re.sub(r'[^a-z0-9]', '', cleaned.lower())
@@ -160,7 +160,7 @@ class UniversalNormalizer:
         if not val or not isinstance(val, str):
             return ""
         val = str(val).strip().lower()
-        if val in ('nan', 'none', 'nat', ''):
+        if val in ('nan', 'none', 'nat', 'na', 'n/a', 'null', '-', ''):
             return ""
         val = re.sub(r'^https?://', '', val)
         val = re.sub(r'^www\.', '', val)
@@ -172,7 +172,7 @@ class UniversalNormalizer:
         if not val or not isinstance(val, str):
             return ""
         val = str(val).strip()
-        if val.lower() in ('nan', 'none', 'nat', ''):
+        if val.lower() in ('nan', 'none', 'nat', 'na', 'n/a', 'null', '-', ''):
             return ""
         val = unicodedata.normalize('NFKC', val)
         val = re.sub(r'\s+', ' ', val).strip()

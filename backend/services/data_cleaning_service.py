@@ -431,28 +431,22 @@ def run_cleaning_async(run_id, table_name, run_type, app_context):
                         area = row[9]
                         pincode = row[10]
                         
-                        # Apply trimming and convert empty to None
-                        b_name_clean = b_name.strip() if b_name else None
-                        phone_clean = phone.strip() if phone else None
-                        sec_phone_clean = sec_phone.strip() if sec_phone else None
-                        oth_phone_clean = oth_phone.strip() if oth_phone else None
-                        email_clean = email.strip() if email else None
-                        address_clean = address.strip() if address else None
-                        city_clean = city.strip() if city else None
-                        state_clean = state.strip() if state else None
-                        area_clean = area.strip() if area else None
-                        pincode_clean = pincode.strip() if pincode else None
-                        
-                        if b_name_clean == '': b_name_clean = None
-                        if phone_clean == '': phone_clean = None
-                        if sec_phone_clean == '': sec_phone_clean = None
-                        if oth_phone_clean == '': oth_phone_clean = None
-                        if email_clean == '': email_clean = None
-                        if address_clean == '': address_clean = None
-                        if city_clean == '': city_clean = None
-                        if state_clean == '': state_clean = None
-                        if area_clean == '': area_clean = None
-                        if pincode_clean == '': pincode_clean = None
+                        # Apply trimming and convert empty/placeholder strings to None
+                        _placeholders = {'', 'na', 'n/a', 'null', 'none', 'nan', 'nat', '-'}
+                        def _norm_val(v):
+                            s = v.strip() if isinstance(v, str) else (str(v).strip() if v is not None else '')
+                            return None if s.lower() in _placeholders else s
+
+                        b_name_clean = _norm_val(b_name)
+                        phone_clean = _norm_val(phone)
+                        sec_phone_clean = _norm_val(sec_phone)
+                        oth_phone_clean = _norm_val(oth_phone)
+                        email_clean = _norm_val(email)
+                        address_clean = _norm_val(address)
+                        city_clean = _norm_val(city)
+                        state_clean = _norm_val(state)
+                        area_clean = _norm_val(area)
+                        pincode_clean = _norm_val(pincode)
 
                         # Validate Phone and Email
                         is_phone_valid = validate_phone(phone_clean) if phone_clean else True

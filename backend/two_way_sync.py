@@ -1,29 +1,50 @@
 import os
+import re
 import psycopg2
 from psycopg2.extras import execute_batch, RealDictCursor
 import hashlib
 import json
 import datetime
 
-CHA_URL = os.getenv("CHA_URL")
-DASH_URL = os.getenv("DASH_URL") or os.getenv("SQLALCHEMY_DATABASE_URI")
+DEFAULT_CHA_URL = "postgresql://postgres:Vhk6mbGZnXA7sczJOlFINsUqU6ura5gV50U1kjgtS5VoeSOxw2iRhmXQM23IHVD4@127.0.0.1:15433/cityhangaround?sslmode=disable"
+DEFAULT_DASH_URL = "postgresql://team_dev:HBDTeamPass2026%40@127.0.0.1:15432/testpostgrey?sslmode=disable"
+
+CHA_URL = os.getenv("CHA_URL") or DEFAULT_CHA_URL
+DASH_URL = os.getenv("DASH_URL") or os.getenv("SQLALCHEMY_DATABASE_URI") or DEFAULT_DASH_URL
+if DASH_URL.startswith("postgresql+psycopg2://"):
+    DASH_URL = DASH_URL.replace("postgresql+psycopg2://", "postgresql://", 1)
+
+_PLACEHOLDER_VALUES = {'', 'na', 'n/a', 'null', 'none', 'nan', 'nat', '-', '--', 'nil'}
+
+
+def _clean_sync_field(val, max_len=None):
+    """Strip whitespace and convert literal NA/placeholder values to empty string."""
+    s = str(val or '').strip()
+    if s.lower() in _PLACEHOLDER_VALUES:
+        return ''
+    return s[:max_len] if max_len else s
+
+
+def _is_valid_phone(val):
+    digits = re.sub(r'\D', '', _clean_sync_field(val))
+    return 7 <= len(digits) <= 15
+
 
 def compute_listing_checksum(record):
     """
-    Computes an MD5 checksum across all vital listing details.
-    If ANY detail is edited on CityHangaround (title, phone, address, timings, etc.),
-    this checksum changes immediately.
+    Computes an MD5 checksum across all vital listing details after cleaning
+    placeholder values so NA/None/whitespace differences never cause false diffs.
     """
     components = [
-        str(record.get("title") or "").strip().lower(),
-        str(record.get("address") or "").strip().lower(),
-        str(record.get("pincode") or record.get("postal_code") or "").strip(),
-        str(record.get("primary_phone") or record.get("phone_number") or record.get("phone_no_1") or "").strip(),
-        str(record.get("email") or record.get("item_email") or "").strip().lower(),
-        str(record.get("website") or record.get("item_website") or "").strip().lower(),
-        str(record.get("description") or "").strip(),
-        str(record.get("open_hours") or "").strip(),
-        str(record.get("category_id") or "").strip()
+        _clean_sync_field(record.get("title")).lower(),
+        _clean_sync_field(record.get("address")).lower(),
+        _clean_sync_field(record.get("pincode") or record.get("postal_code")),
+        _clean_sync_field(record.get("primary_phone") or record.get("phone_number") or record.get("phone_no_1")),
+        _clean_sync_field(record.get("email") or record.get("item_email")).lower(),
+        _clean_sync_field(record.get("website") or record.get("item_website")).lower(),
+        _clean_sync_field(record.get("description")),
+        _clean_sync_field(record.get("open_hours")),
+        _clean_sync_field(record.get("category_id"))
     ]
     raw_str = "||".join(components)
     return hashlib.md5(raw_str.encode("utf-8")).hexdigest()
@@ -38,19 +59,19 @@ def setup_two_way_sync_tables():
         CREATE SCHEMA IF NOT EXISTS gold_mart;
 
         CREATE TABLE IF NOT EXISTS silver_clean.merchant_business_overrides (
-            id BIGSERIAL PRIMARY KEY,
-            source_id BIGINT UNIQUE NOT NULL,
-            cha_page_id BIGINT UNIQUE,
-            business_name VARCHAR(255),
-            address TEXT,
-            phone_number VARCHAR(50),
-            email VARCHAR(100),
-            description TEXT,
-            claim_status BOOLEAN DEFAULT FALSE,
-            ownership_status VARCHAR(50) DEFAULT 'unclaimed',
-            claimed_by BIGINT,
-            claimed_at TIMESTAMP WITHOUT TIME ZONE,
+            business_id BIGINT PRIMARY KEY,
+            override_business_name VARCHAR(255),
+            override_phone VARCHAR(50),
+            override_whatsapp VARCHAR(50),
+            override_email VARCHAR(100),
+            override_website VARCHAR(255),
+            override_address TEXT,
+            override_timings JSONB,
+            override_menu JSONB,
+            override_photos TEXT[],
             locked_fields TEXT[],
+            is_merchant_verified BOOLEAN DEFAULT FALSE,
+            verified_by_user_id BIGINT,
             created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
             updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
         );
@@ -151,16 +172,16 @@ def pull_two_way_reverse_sync():
         if not live:
             continue
 
-        # Standardize live fields
-        live_phone = live["primary_phone"] or live["item_phone"] or ""
-        live_email = live["email"] or live["item_email"] or ""
-        live_website = live["website"] or live["item_website"] or ""
-        live_address = live["address"] or ""
-        live_title = live["title"] or ""
-        live_pincode = live["pincode"] or ""
-        live_desc = live["description"] or ""
-        live_hours = live["open_hours"] or ""
-        live_cat = str(live["category_id"] or "")
+        # Standardize & clean live fields before checksum comparison
+        live_phone = _clean_sync_field(live["primary_phone"]) or _clean_sync_field(live["item_phone"])
+        live_email = _clean_sync_field(live["email"]) or _clean_sync_field(live["item_email"])
+        live_website = _clean_sync_field(live["website"]) or _clean_sync_field(live["item_website"])
+        live_address = _clean_sync_field(live["address"])
+        live_title = _clean_sync_field(live["title"])
+        live_pincode = _clean_sync_field(live["pincode"])
+        live_desc = _clean_sync_field(live["description"])
+        live_hours = _clean_sync_field(live["open_hours"])
+        live_cat = _clean_sync_field(live["category_id"])
         
         # Compute fresh checksum on CityHangaround live row
         live_record = {
@@ -235,26 +256,25 @@ def pull_two_way_reverse_sync():
             # 1. Update Silver Layer (silver_clean.merchant_business_overrides)
             dash_cur.execute("""
                 INSERT INTO silver_clean.merchant_business_overrides (
-                    source_id, cha_page_id, business_name, address, phone_number, email, description,
-                    claim_status, ownership_status, claimed_by, claimed_at, locked_fields, updated_at
+                    business_id, override_business_name, override_address, override_phone,
+                    override_email, override_website, locked_fields,
+                    is_merchant_verified, verified_by_user_id, updated_at
                 ) VALUES (
-                    %s, %s, %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s, NOW()
-                ) ON CONFLICT (source_id) DO UPDATE SET
-                    business_name = COALESCE(NULLIF(EXCLUDED.business_name, ''), silver_clean.merchant_business_overrides.business_name),
-                    address = COALESCE(NULLIF(EXCLUDED.address, ''), silver_clean.merchant_business_overrides.address),
-                    phone_number = COALESCE(NULLIF(EXCLUDED.phone_number, ''), silver_clean.merchant_business_overrides.phone_number),
-                    email = COALESCE(NULLIF(EXCLUDED.email, ''), silver_clean.merchant_business_overrides.email),
-                    description = COALESCE(NULLIF(EXCLUDED.description, ''), silver_clean.merchant_business_overrides.description),
-                    claim_status = EXCLUDED.claim_status,
-                    ownership_status = EXCLUDED.ownership_status,
-                    claimed_by = EXCLUDED.claimed_by,
-                    claimed_at = EXCLUDED.claimed_at,
+                    %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW()
+                ) ON CONFLICT (business_id) DO UPDATE SET
+                    override_business_name = COALESCE(NULLIF(EXCLUDED.override_business_name, ''), silver_clean.merchant_business_overrides.override_business_name),
+                    override_address = COALESCE(NULLIF(EXCLUDED.override_address, ''), silver_clean.merchant_business_overrides.override_address),
+                    override_phone = COALESCE(NULLIF(EXCLUDED.override_phone, ''), silver_clean.merchant_business_overrides.override_phone),
+                    override_email = COALESCE(NULLIF(EXCLUDED.override_email, ''), silver_clean.merchant_business_overrides.override_email),
+                    override_website = COALESCE(NULLIF(EXCLUDED.override_website, ''), silver_clean.merchant_business_overrides.override_website),
                     locked_fields = EXCLUDED.locked_fields,
+                    is_merchant_verified = EXCLUDED.is_merchant_verified,
+                    verified_by_user_id = EXCLUDED.verified_by_user_id,
                     updated_at = NOW();
             """, (
-                t["source_id"], pid, live_title, live_address, live_phone, live_email, live_desc,
-                cha_claimed, cha_ownership, live["claimed_by"], live["claimed_at"], changed_fields
+                t["source_id"], live_title, live_address, live_phone,
+                live_email, live_website, changed_fields,
+                bool(is_claimed), live["claimed_by"]
             ))
 
             # 2. Update serving layers (tier1_master_clean & item_data)
@@ -327,15 +347,15 @@ def pull_two_way_reverse_sync():
     return detected_changes
 
 def slugify(text):
-    import re
     text = re.sub(r'[^a-zA-Z0-9\s-]', '', str(text or '')).strip().lower()
     return re.sub(r'[-\s]+', '-', text)[:120] or 'store'
 
-def push_forward_sync_batch(limit=100, user_id=888):
+def push_forward_sync_batch(limit=100, user_id=1, item_status=2):
     """
-    Pushes next batch of verified, non-duplicate listings from HBD item_data / staged_pages
-    into live CityHangaround, assigns to user_id (default 888 for ankit@gmail.com),
-    and records them in gold_mart.synced_pages with detail_checksums and sync_ledger.
+    Pushes next batch of verified, non-duplicate listings from HBD item_data
+    into live CityHangaround (public.pages + public.page_category_mapping + public.page_category),
+    enforcing required fields, zero NA/placeholder values, LOCKED_USER_MODIFIED protection,
+    and per-row atomic error isolation.
     """
     setup_two_way_sync_tables()
     dash_conn = psycopg2.connect(DASH_URL)
@@ -343,7 +363,7 @@ def push_forward_sync_batch(limit=100, user_id=888):
     dash_cur = dash_conn.cursor(cursor_factory=RealDictCursor)
 
     cha_conn = psycopg2.connect(CHA_URL)
-    cha_conn.autocommit = True
+    cha_conn.autocommit = False
     cha_cur = cha_conn.cursor(cursor_factory=RealDictCursor)
 
     fetch_sql = '''
@@ -359,14 +379,19 @@ def push_forward_sync_batch(limit=100, user_id=888):
             t.address,
             t.phone_no_1 as primary_phone,
             t.email,
-            t.pincode
+            t.pincode,
+            t.facebook_url as website,
+            t.description
         FROM public.item_data t
         JOIN ref_cha.cities c ON LOWER(TRIM(c.city_name)) = LOWER(TRIM(t.city))
         JOIN ref_cha.category_crosswalk cx ON cx.raw_category_string = t.category AND cx.cha_category_id IS NOT NULL AND cx.confidence_score >= 80
         LEFT JOIN ref_cha.existing_pages ep ON ep.db_primary_id = t."ID"::text
+        LEFT JOIN gold_mart.synced_pages sp ON sp.source_id = t."ID"
         WHERE ep.db_primary_id IS NULL
-          AND t.name IS NOT NULL AND t.name != ''
-          AND t.phone_no_1 IS NOT NULL AND t.phone_no_1 != ''
+          AND COALESCE(sp.protection_status, '') != 'LOCKED_USER_MODIFIED'
+          AND t.name IS NOT NULL AND LOWER(TRIM(t.name)) NOT IN ('', 'na', 'n/a', 'null', 'none', 'nan', 'nat', '-', '--', 'nil')
+          AND t.phone_no_1 IS NOT NULL AND LOWER(TRIM(t.phone_no_1)) NOT IN ('', 'na', 'n/a', 'null', 'none', 'nan', 'nat', '-', '--', 'nil')
+          AND t.address IS NOT NULL AND LOWER(TRIM(t.address)) NOT IN ('', 'na', 'n/a', 'null', 'none', 'nan', 'nat', '-', '--', 'nil')
         ORDER BY t."ID"
         LIMIT %s;
     '''
@@ -392,14 +417,26 @@ def push_forward_sync_batch(limit=100, user_id=888):
         INSERT INTO public.pages (
             user_id, db_primary_id, title, item_slug, page_type,
             category_id, country_id, state_id, city_id, address, pincode,
-            item_phone, primary_phone, item_email, item_status,
-            claim_status, ownership_status, created_at, updated_at
+            item_phone, primary_phone, item_email, email, item_website, website,
+            description, item_status, claim_status, ownership_status, created_at, updated_at
         ) VALUES (
             %s, %s, %s, %s, 'business',
-            %s, 1, %s, %s, %s, %s,
-            %s, %s, %s, 1,
-            false, 'unclaimed', NOW(), NOW()
+            %s, 101, %s, %s, %s, %s,
+            %s, %s, %s, %s, %s, %s,
+            %s, %s, false, 'unclaimed', NOW(), NOW()
         ) RETURNING id;
+    '''
+
+    insert_pcm_sql = '''
+        INSERT INTO public.page_category_mapping (
+            page_id, category_id, is_primary, sort_order, created_at, updated_at
+        ) VALUES (%s, %s, true, 0, NOW(), NOW());
+    '''
+
+    insert_legacy_pc_sql = '''
+        INSERT INTO public.page_category (
+            category_id, page_id, created_at, updated_at
+        ) VALUES (%s, %s, NOW(), NOW());
     '''
 
     insert_synced_sql = '''
@@ -417,29 +454,72 @@ def push_forward_sync_batch(limit=100, user_id=888):
             last_pushed_at = NOW();
     '''
 
+    # Preload valid CityHangaround FK sets & advance mapping sequences safely
+    cha_cur.execute("SELECT id FROM public.cities;")
+    valid_cha_cities = {row['id'] for row in cha_cur.fetchall()}
+    cha_cur.execute("SELECT id FROM public.states;")
+    valid_cha_states = {row['id'] for row in cha_cur.fetchall()}
+    cha_cur.execute("SELECT id FROM public.page_categories;")
+    valid_cha_categories = {row['id'] for row in cha_cur.fetchall()}
+    cha_cur.execute("SELECT id FROM public.users WHERE id = %s;", (user_id,))
+    valid_user = cha_cur.fetchone() is not None
+    cha_cur.execute("SELECT setval('public.page_category_mapping_id_seq', COALESCE((SELECT MAX(id) FROM public.page_category_mapping), 0) + 1, false);")
+    cha_cur.execute("SELECT setval('public.page_category_id_seq', COALESCE((SELECT MAX(id) FROM public.page_category), 0) + 1, false);")
+    cha_conn.commit()
+
     for r in candidates:
         sid = r['source_id']
-        title = str(r['title'] or '').strip()[:240]
-        cslug = r['city_slug'] or 'city'
+        title = _clean_sync_field(r['title'], 240)
+        cslug = _clean_sync_field(r.get('city_slug')) or 'city'
         shash = hashlib.md5(str(sid).encode()).hexdigest()[:6]
         slug = f"{slugify(title)}-{cslug}-{shash}"
-        clean_pin = str(r['pincode'] or '').strip()[:20] if r['pincode'] else ''
-        clean_phone = str(r['primary_phone'] or '').strip()[:50]
-        clean_addr = str(r['address'] or '').strip()[:300]
-        clean_email = str(r['email'] or '').strip()[:100]
+        clean_pin = _clean_sync_field(r.get('pincode'), 20)
+        clean_phone = _clean_sync_field(r.get('primary_phone'), 50)
+        clean_addr = _clean_sync_field(r.get('address'), 300)
+        clean_email = _clean_sync_field(r.get('email'), 100)
+        clean_website = _clean_sync_field(r.get('website'), 250)
+        clean_desc = _clean_sync_field(r.get('description'))
+
+        if (
+            not valid_user
+            or not title
+            or not _is_valid_phone(clean_phone)
+            or not clean_addr
+            or r['city_id'] not in valid_cha_cities
+            or r['state_id'] not in valid_cha_states
+            or r['cha_category_id'] not in valid_cha_categories
+        ):
+            failed_count += 1
+            dash_cur.execute('''
+                INSERT INTO gold_mart.sync_error_log (
+                    batch_id, target_table, source_id, error_code, error_message, record_payload
+                ) VALUES (%s, 'pages', %s, 'PREFLIGHT_ORPHAN_OR_PLACEHOLDER', %s, %s);
+            ''', (
+                batch_id,
+                sid,
+                'Missing/placeholder required field (title/phone/address) or invalid FK (city/state/category/user)',
+                json.dumps(r, default=str),
+            ))
+            continue
 
         chk = compute_listing_checksum({
             'title': title, 'address': clean_addr, 'pincode': clean_pin,
-            'primary_phone': clean_phone, 'email': clean_email, 'category_id': r['cha_category_id']
+            'primary_phone': clean_phone, 'email': clean_email,
+            'website': clean_website, 'description': clean_desc,
+            'category_id': r['cha_category_id']
         })
 
         try:
             cha_cur.execute(insert_cha_sql, (
                 user_id, sid, title, slug, str(r['cha_category_id']),
                 r['state_id'], r['city_id'], clean_addr, clean_pin,
-                clean_phone, clean_phone, clean_email
+                clean_phone, clean_phone, clean_email, clean_email,
+                clean_website, clean_website, clean_desc, item_status
             ))
             cha_page_id = cha_cur.fetchone()['id']
+            cha_cur.execute(insert_pcm_sql, (cha_page_id, r['cha_category_id']))
+            cha_cur.execute(insert_legacy_pc_sql, (r['cha_category_id'], cha_page_id))
+            cha_conn.commit()
 
             dash_cur.execute(insert_synced_sql, (
                 sid, cha_page_id, title, slug, r['cha_category_id'], r['city_id'], user_id, chk
@@ -447,9 +527,10 @@ def push_forward_sync_batch(limit=100, user_id=888):
             dash_cur.execute('''
                 INSERT INTO ref_cha.existing_pages (id, db_primary_id, title, item_slug, city_id)
                 VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING;
-            ''', (cha_page_id, sid, title, slug, r['city_id']))
+            ''', (cha_page_id, str(sid), title, slug, r['city_id']))
             synced_count += 1
         except Exception as e:
+            cha_conn.rollback()
             failed_count += 1
             dash_cur.execute('''
                 INSERT INTO gold_mart.sync_error_log (
