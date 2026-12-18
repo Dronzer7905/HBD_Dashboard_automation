@@ -16,6 +16,20 @@ const CATEGORY_COLS = [
   { key: "MISSING_OR_NOISE", label: "Missing / Noise" },
 ];
 
+const LOCATION_ROWS = [
+  { key: "LOC_VERIFIED_COMPLETE", label: "Verified State + City + Area (Allowed)", sub: "Valid CHA state_id + city_id + area_id + location_id, zero conflicts" },
+  { key: "LOC_MISSING_AREA", label: "Missing Area / CHA Area ID (Blocked)", sub: "City & state verified, but no matching CHA locality — blocked from sync" },
+  { key: "LOC_CONFLICT_BLOCKED", label: "PIN / State Conflict (Blocked)", sub: "PIN belongs to another state — quarantined for review" },
+  { key: "LOC_INCOMPLETE", label: "Missing City or State (Blocked)", sub: "Incomplete geography — blocked from linking or syncing" },
+];
+
+const PIN_COLS = [
+  { key: "PIN_VERIFIED", label: "PIN Verified (India Post)" },
+  { key: "PIN_UNVERIFIED", label: "6-Digit Unverified" },
+  { key: "PIN_MISSING", label: "No PIN (NULL)" },
+  { key: "PIN_CONFLICT_BLOCKED", label: "PIN Conflict" },
+];
+
 function fmt(n) {
   return Number(n || 0).toLocaleString("en-US");
 }
@@ -63,6 +77,8 @@ export default function DataReadinessMatrix() {
     contact_segment: "",
     category_status: "",
     readiness_status: "",
+    location_status: "",
+    pin_status: "",
     source_pool: "",
     city: "",
     search: "",
@@ -111,6 +127,8 @@ export default function DataReadinessMatrix() {
       if (q.contact_segment) params.contact_segment = q.contact_segment;
       if (q.category_status) params.category_status = q.category_status;
       if (q.readiness_status) params.readiness_status = q.readiness_status;
+      if (q.location_status) params.location_status = q.location_status;
+      if (q.pin_status) params.pin_status = q.pin_status;
       if (q.source_pool) params.source_pool = q.source_pool;
       if (q.city) params.city = q.city;
       if (q.search) params.search = q.search;
@@ -184,6 +202,19 @@ export default function DataReadinessMatrix() {
     return map;
   }, [overview]);
 
+  const locationMatrixLookup = useMemo(() => {
+    const map = {};
+    const syncReadyByLoc = {};
+    const catCleanByLoc = {};
+    for (const cell of overview?.listing_location_matrix || []) {
+      const k = `${cell.location_status}__${cell.pin_status}`;
+      map[k] = (map[k] || 0) + Number(cell.total || 0);
+      syncReadyByLoc[cell.location_status] = (syncReadyByLoc[cell.location_status] || 0) + Number(cell.sync_ready || 0);
+      catCleanByLoc[cell.location_status] = (catCleanByLoc[cell.location_status] || 0) + Number(cell.cat_clean || 0);
+    }
+    return { map, syncReadyByLoc, catCleanByLoc };
+  }, [overview]);
+
   const openListingCell = (contactSeg, catStatus = "") => {
     setListQuery((prev) => ({
       ...prev,
@@ -191,6 +222,22 @@ export default function DataReadinessMatrix() {
       contact_segment: contactSeg,
       category_status: catStatus,
       readiness_status: "",
+      location_status: "",
+      pin_status: "",
+      page: 1,
+    }));
+    setActiveTab("listings");
+  };
+
+  const openLocationCell = (locStatus, pinStatus = "") => {
+    setListQuery((prev) => ({
+      ...prev,
+      pool: "all",
+      contact_segment: "",
+      category_status: "",
+      readiness_status: "",
+      location_status: locStatus,
+      pin_status: pinStatus,
       page: 1,
     }));
     setActiveTab("listings");
@@ -214,6 +261,8 @@ export default function DataReadinessMatrix() {
     if (listQuery.contact_segment) sp.set("contact_segment", listQuery.contact_segment);
     if (listQuery.category_status) sp.set("category_status", listQuery.category_status);
     if (listQuery.readiness_status) sp.set("readiness_status", listQuery.readiness_status);
+    if (listQuery.location_status) sp.set("location_status", listQuery.location_status);
+    if (listQuery.pin_status) sp.set("pin_status", listQuery.pin_status);
     if (listQuery.source_pool) sp.set("source_pool", listQuery.source_pool);
     if (listQuery.city) sp.set("city", listQuery.city);
     if (listQuery.search) sp.set("search", listQuery.search);
@@ -269,7 +318,9 @@ export default function DataReadinessMatrix() {
             {overviewLoading ? "…" : fmt(ls.master_clean_contacts)}
           </div>
           <div className="mt-1 text-xs text-emerald-700">
-            {pct(ls.master_clean_contacts, ls.canonical_listing_master)} of master • {fmt(ls.sync_ready_full)} Sync-Ready (CHA Mapped)
+            {pct(ls.master_clean_contacts, ls.canonical_listing_master)} of master • {fmt(ls.sync_ready_full)} Sync-Ready
+            {ls.sync_ready_unsynced != null && ` (${fmt(ls.sync_ready_unsynced)} Unsynced Now)`}
+            {ls.loc_missing_area_blocked != null && ` • ${fmt(ls.loc_missing_area_blocked)} No-Area Blocked`}
           </div>
         </div>
 
@@ -289,7 +340,8 @@ export default function DataReadinessMatrix() {
             {overviewLoading ? "…" : fmt(ps.total_products)}
           </div>
           <div className="mt-1 text-xs text-indigo-700">
-            {fmt(ps.cha_category_mapped)} CHA mapped ({pct(ps.cha_category_mapped, ps.total_products)}) • {fmt(ps.sync_ready_full)} Sync-Ready Full
+            {fmt(ps.cha_category_mapped)} CHA mapped ({pct(ps.cha_category_mapped, ps.total_products)}) • {fmt(ps.sync_ready_full)} Sync-Ready
+            {ps.unsynced_ready_bridged != null && ` (${fmt(ps.unsynced_ready_bridged)} Bridged & Unsynced)`}
           </div>
         </div>
       </div>
@@ -393,6 +445,82 @@ export default function DataReadinessMatrix() {
             </div>
           </div>
 
+          {/* Location Gate x PIN Verification Matrix */}
+          {(overview?.listing_location_matrix || []).length > 0 && (
+            <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    1B. Location &amp; PIN Gate Matrix (Area Completeness × India Post PIN Verification)
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Zero-NA Enforced • Unsynced Sync-Ready Now: <strong>{fmt(ls.sync_ready_unsynced)}</strong> ({fmt(ls.sync_ready_unsynced_with_pin)} with India-Post-verified 6-digit PIN). Missing-area &amp; conflict rows stay strictly blocked.
+                  </p>
+                </div>
+                <span className="text-xs font-semibold text-emerald-700">
+                  Location Verified: {pct(ls.loc_verified_complete, ls.canonical_listing_master)}
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="min-w-full text-sm">
+                  <thead className="bg-slate-50 text-left text-xs uppercase text-slate-600">
+                    <tr>
+                      <th className="px-4 py-3">Location Gate Status</th>
+                      {PIN_COLS.map((c) => (
+                        <th key={c.key} className="px-4 py-3 text-right">{c.label}</th>
+                      ))}
+                      <th className="px-4 py-3 text-right">Sync-Ready Full</th>
+                      <th className="px-4 py-3 text-right">Row Total</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {LOCATION_ROWS.map((row) => {
+                      const rowTotal = PIN_COLS.reduce(
+                        (acc, col) => acc + (locationMatrixLookup.map[`${row.key}__${col.key}`] || 0),
+                        0
+                      );
+                      const readyCnt = locationMatrixLookup.syncReadyByLoc[row.key] || 0;
+                      return (
+                        <tr key={row.key} className="hover:bg-slate-50">
+                          <td className="px-4 py-3">
+                            <div className="font-semibold text-slate-900">{row.label}</div>
+                            <div className="text-xs text-slate-500">{row.sub}</div>
+                          </td>
+                          {PIN_COLS.map((col) => {
+                            const val = locationMatrixLookup.map[`${row.key}__${col.key}`] || 0;
+                            return (
+                              <td key={col.key} className="px-4 py-3 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => openLocationCell(row.key, col.key)}
+                                  className="font-semibold text-indigo-700 hover:underline"
+                                >
+                                  {fmt(val)}
+                                </button>
+                              </td>
+                            );
+                          })}
+                          <td className="px-4 py-3 text-right font-bold text-emerald-700">
+                            {fmt(readyCnt)}
+                          </td>
+                          <td className="px-4 py-3 text-right font-bold text-slate-900">
+                            <button
+                              type="button"
+                              onClick={() => openLocationCell(row.key, "")}
+                              className="hover:underline"
+                            >
+                              {fmt(rowTotal)}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
           {/* Product Marketplace Matrix */}
           <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
@@ -491,6 +619,20 @@ export default function DataReadinessMatrix() {
               <option value="CHA_MAPPED">CHA Mapped</option>
               <option value="UNMAPPED_VALID_CAT">Valid Unmapped</option>
               <option value="MISSING_OR_NOISE">Missing / Noise</option>
+            </select>
+
+            <select
+              value={listQuery.readiness_status}
+              onChange={(e) => setListQuery((prev) => ({ ...prev, readiness_status: e.target.value, page: 1 }))}
+              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+            >
+              <option value="">All Readiness Gates</option>
+              <option value="SYNC_READY_FULL">Sync-Ready Full (Loc + Area + Cat + Contacts)</option>
+              <option value="ENRICH_LOCATION_NEEDED">Blocked: Location / Area Needed</option>
+              <option value="ENRICH_CONTACTS_NEEDED">Enrich Contacts Needed</option>
+              <option value="MAP_CATEGORY_NEEDED">Map Category Needed</option>
+              <option value="NEEDS_BOTH">Needs Both</option>
+              <option value="NOISE_SKIP">Noise / Skip</option>
             </select>
 
             <input
@@ -625,6 +767,20 @@ export default function DataReadinessMatrix() {
               <option value="READY_NO_IMAGE">Ready (No Image)</option>
               <option value="MAP_CATEGORY_NEEDED">Map Category Needed</option>
               <option value="FIX_PRICE_OR_DATA">Fix Price / Data</option>
+            </select>
+
+            <select
+              value={listQuery.readiness_status}
+              onChange={(e) => setListQuery((prev) => ({ ...prev, readiness_status: e.target.value, page: 1 }))}
+              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+            >
+              <option value="">All Readiness Gates</option>
+              <option value="SYNC_READY_FULL">Sync-Ready Full (Loc + Area + Cat + Contacts)</option>
+              <option value="ENRICH_LOCATION_NEEDED">Blocked: Location / Area Needed</option>
+              <option value="ENRICH_CONTACTS_NEEDED">Enrich Contacts Needed</option>
+              <option value="MAP_CATEGORY_NEEDED">Map Category Needed</option>
+              <option value="NEEDS_BOTH">Needs Both</option>
+              <option value="NOISE_SKIP">Noise / Skip</option>
             </select>
 
             <input

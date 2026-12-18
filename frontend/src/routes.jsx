@@ -164,6 +164,7 @@ import CategoryMapper from "./pages/mapping/CategoryMapper";
 import MappingStudio from "./pages/mapping/MappingStudio";
 import CategoryCoverageTabs from "./pages/mapping/CategoryCoverageTabs";
 import DataReadinessMatrix from "./pages/mapping/DataReadinessMatrix";
+import LocationAuditMonitor from "./pages/mapping/LocationAuditMonitor";
 import AttributeStandardizer from "./pages/mapping/AttributeStandardizer";
 import ProductCategoryAlignment from "./pages/mapping/ProductCategoryAlignment";
 import DiningManager from "./pages/commerce/DiningManager";
@@ -600,6 +601,12 @@ export const routes = [
             name: "Data Readiness Matrix",
             path: "/mapping/readiness-matrix",
             element: <DataReadinessMatrix />,
+          },
+          {
+            icon: <MapPinIcon {...icon} />,
+            name: "Location & NA Monitor",
+            path: "/mapping/location-audit",
+            element: <LocationAuditMonitor />,
           },
           {
             icon: <TableCellsIcon {...icon} />,

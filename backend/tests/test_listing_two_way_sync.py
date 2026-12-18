@@ -55,10 +55,14 @@ class TestListingTwoWaySync(unittest.TestCase):
                 "source_id": 1001,
                 "title": "Bad City Store",
                 "city": "Nowhere",
+                "state": "Gujarat",
+                "area": "Somewhere",
                 "cha_category_id": 1362,
                 "cha_category_name": "Pharmacy",
                 "city_id": 999999,  # not in valid_cha_cities
                 "state_id": 7,
+                "area_id": 52944,
+                "location_id": 90001,
                 "city_slug": "nowhere",
                 "address": "10 Main St",
                 "primary_phone": "9876543210",
@@ -71,10 +75,14 @@ class TestListingTwoWaySync(unittest.TestCase):
                 "source_id": 1002,
                 "title": "Good Pharmacy",
                 "city": "Ahmedabad",
+                "state": "Gujarat",
+                "area": "CG Road",
                 "cha_category_id": 1362,
                 "cha_category_name": "Pharmacy",
                 "city_id": 2969,
                 "state_id": 7,
+                "area_id": 52944,
+                "location_id": 90001,
                 "city_slug": "ahmedabad",
                 "address": "42 CG Road",
                 "primary_phone": "9876543210",
@@ -89,7 +97,9 @@ class TestListingTwoWaySync(unittest.TestCase):
         cha_cur.fetchall.side_effect = [
             [{"id": 2969}],  # valid_cha_cities
             [{"id": 7}],     # valid_cha_states
+            [{"id": 52944}], # valid_cha_areas
             [{"id": 1362}],  # valid_cha_categories
+            [],              # existing item_slug values
         ]
         cha_cur.fetchone.side_effect = [
             {"id": 888},     # user_id check
@@ -100,9 +110,13 @@ class TestListingTwoWaySync(unittest.TestCase):
         self.assertEqual(res["synced"], 1)
         self.assertEqual(res["failed"], 1)
 
-        # Verify page_category_mapping & page_category inserts happened for cha_page_id=247900
+        # Verify page_category_mapping & page_category inserts happened for cha_page_id=247900 and clean slug used
         cha_sqls = [c[0][0] for c in cha_cur.execute.call_args_list]
         self.assertTrue(any("INSERT INTO public.pages" in s for s in cha_sqls))
+        insert_page_args = next(c[0][1] for c in cha_cur.execute.call_args_list if "INSERT INTO public.pages" in c[0][0])
+        self.assertEqual(insert_page_args[3], "good-pharmacy")
+        self.assertEqual(insert_page_args[7], 52944)
+        self.assertEqual(insert_page_args[8], 90001)
         self.assertTrue(any("INSERT INTO public.page_category_mapping" in s for s in cha_sqls))
         self.assertTrue(any("INSERT INTO public.page_category" in s for s in cha_sqls))
 

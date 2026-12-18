@@ -346,6 +346,12 @@ def pull_two_way_reverse_sync():
     print(f"[REVERSE SYNC & DETAIL PROTECTION] Completed scan. Found {len(detected_changes)} modified listing(s).")
     return detected_changes
 
+from services.location_governance_service import (
+    PLACEHOLDER_TOKENS as GOV_PLACEHOLDERS,
+    build_clean_listing_slug,
+    clean_pincode,
+)
+
 def slugify(text):
     text = re.sub(r'[^a-zA-Z0-9\s-]', '', str(text or '')).strip().lower()
     return re.sub(r'[-\s]+', '-', text)[:120] or 'store'
@@ -368,31 +374,37 @@ def push_forward_sync_batch(limit=100, user_id=1, item_status=2):
 
     fetch_sql = '''
         SELECT 
-            t."ID" as source_id,
-            t.name as title,
-            t.city,
-            cx.cha_category_id,
-            cx.cha_category_name,
-            c.id as city_id,
-            c.state_id,
+            lm.primary_source_id as source_id,
+            lm.business_name as title,
+            lm.city,
+            lm.state,
+            lm.area,
+            lm.cha_category_id,
+            lm.cha_category_name,
+            lm.cha_city_id as city_id,
+            lm.cha_state_id as state_id,
+            lm.cha_area_id as area_id,
+            lm.cha_location_id as location_id,
             c.city_slug,
-            t.address,
-            t.phone_no_1 as primary_phone,
-            t.email,
-            t.pincode,
-            t.facebook_url as website,
-            t.description
-        FROM public.item_data t
-        JOIN ref_cha.cities c ON LOWER(TRIM(c.city_name)) = LOWER(TRIM(t.city))
-        JOIN ref_cha.category_crosswalk cx ON cx.raw_category_string = t.category AND cx.cha_category_id IS NOT NULL AND cx.confidence_score >= 80
-        LEFT JOIN ref_cha.existing_pages ep ON ep.db_primary_id = t."ID"::text
-        LEFT JOIN gold_mart.synced_pages sp ON sp.source_id = t."ID"
-        WHERE ep.db_primary_id IS NULL
+            lm.cleaned_address as address,
+            lm.cleaned_phone as primary_phone,
+            lm.email,
+            lm.pincode,
+            lm.website_url as website,
+            NULL::text as description
+        FROM gold_mart.listing_master_clean lm
+        JOIN ref_cha.cities c ON c.id = lm.cha_city_id
+        LEFT JOIN ref_cha.existing_pages ep ON ep.db_primary_id = lm.primary_source_id::text
+        LEFT JOIN gold_mart.synced_pages sp ON sp.source_id = lm.primary_source_id
+        WHERE lm.readiness_status = 'SYNC_READY_FULL'
+          AND lm.location_status = 'LOC_VERIFIED_COMPLETE'
+          AND lm.cha_city_id IS NOT NULL
+          AND lm.cha_state_id IS NOT NULL
+          AND lm.cha_area_id IS NOT NULL
+          AND lm.cha_category_id IS NOT NULL
+          AND ep.db_primary_id IS NULL
           AND COALESCE(sp.protection_status, '') != 'LOCKED_USER_MODIFIED'
-          AND t.name IS NOT NULL AND LOWER(TRIM(t.name)) NOT IN ('', 'na', 'n/a', 'null', 'none', 'nan', 'nat', '-', '--', 'nil')
-          AND t.phone_no_1 IS NOT NULL AND LOWER(TRIM(t.phone_no_1)) NOT IN ('', 'na', 'n/a', 'null', 'none', 'nan', 'nat', '-', '--', 'nil')
-          AND t.address IS NOT NULL AND LOWER(TRIM(t.address)) NOT IN ('', 'na', 'n/a', 'null', 'none', 'nan', 'nat', '-', '--', 'nil')
-        ORDER BY t."ID"
+        ORDER BY (lm.pin_status = 'PIN_VERIFIED') DESC, lm.master_listing_id
         LIMIT %s;
     '''
     dash_cur.execute(fetch_sql, (limit,))
@@ -416,12 +428,14 @@ def push_forward_sync_batch(limit=100, user_id=1, item_status=2):
     insert_cha_sql = '''
         INSERT INTO public.pages (
             user_id, db_primary_id, title, item_slug, page_type,
-            category_id, country_id, state_id, city_id, address, pincode,
+            category_id, country_id, state_id, city_id, area_id, location_id,
+            address, pincode, postal_code,
             item_phone, primary_phone, item_email, email, item_website, website,
             description, item_status, claim_status, ownership_status, created_at, updated_at
         ) VALUES (
             %s, %s, %s, %s, 'business',
             %s, 101, %s, %s, %s, %s,
+            %s, %s, %s,
             %s, %s, %s, %s, %s, %s,
             %s, %s, false, 'unclaimed', NOW(), NOW()
         ) RETURNING id;
@@ -459,8 +473,12 @@ def push_forward_sync_batch(limit=100, user_id=1, item_status=2):
     valid_cha_cities = {row['id'] for row in cha_cur.fetchall()}
     cha_cur.execute("SELECT id FROM public.states;")
     valid_cha_states = {row['id'] for row in cha_cur.fetchall()}
+    cha_cur.execute("SELECT id FROM public.areas;")
+    valid_cha_areas = {row['id'] for row in cha_cur.fetchall()}
     cha_cur.execute("SELECT id FROM public.page_categories;")
     valid_cha_categories = {row['id'] for row in cha_cur.fetchall()}
+    cha_cur.execute("SELECT LOWER(item_slug) FROM public.pages WHERE item_slug IS NOT NULL;")
+    used_slugs = {row['lower'] if 'lower' in row else list(row.values())[0] for row in cha_cur.fetchall()}
     cha_cur.execute("SELECT id FROM public.users WHERE id = %s;", (user_id,))
     valid_user = cha_cur.fetchone() is not None
     cha_cur.execute("SELECT setval('public.page_category_mapping_id_seq', COALESCE((SELECT MAX(id) FROM public.page_category_mapping), 0) + 1, false);")
@@ -470,10 +488,11 @@ def push_forward_sync_batch(limit=100, user_id=1, item_status=2):
     for r in candidates:
         sid = r['source_id']
         title = _clean_sync_field(r['title'], 240)
-        cslug = _clean_sync_field(r.get('city_slug')) or 'city'
-        shash = hashlib.md5(str(sid).encode()).hexdigest()[:6]
-        slug = f"{slugify(title)}-{cslug}-{shash}"
-        clean_pin = _clean_sync_field(r.get('pincode'), 20)
+        area_val = _clean_sync_field(r.get('area'), 200)
+        city_val = _clean_sync_field(r.get('city'), 200)
+        state_val = _clean_sync_field(r.get('state'), 120)
+        slug = build_clean_listing_slug(title or 'store', area_val, city_val, state_val, used_slugs)
+        clean_pin = clean_pincode(r.get('pincode'))
         clean_phone = _clean_sync_field(r.get('primary_phone'), 50)
         clean_addr = _clean_sync_field(r.get('address'), 300)
         clean_email = _clean_sync_field(r.get('email'), 100)
@@ -485,8 +504,10 @@ def push_forward_sync_batch(limit=100, user_id=1, item_status=2):
             or not title
             or not _is_valid_phone(clean_phone)
             or not clean_addr
+            or not area_val
             or r['city_id'] not in valid_cha_cities
             or r['state_id'] not in valid_cha_states
+            or r.get('area_id') not in valid_cha_areas
             or r['cha_category_id'] not in valid_cha_categories
         ):
             failed_count += 1
@@ -497,7 +518,7 @@ def push_forward_sync_batch(limit=100, user_id=1, item_status=2):
             ''', (
                 batch_id,
                 sid,
-                'Missing/placeholder required field (title/phone/address) or invalid FK (city/state/category/user)',
+                'Missing/placeholder required field (title/phone/address/area) or invalid FK (area/city/state/category/user)',
                 json.dumps(r, default=str),
             ))
             continue
@@ -512,7 +533,8 @@ def push_forward_sync_batch(limit=100, user_id=1, item_status=2):
         try:
             cha_cur.execute(insert_cha_sql, (
                 user_id, sid, title, slug, str(r['cha_category_id']),
-                r['state_id'], r['city_id'], clean_addr, clean_pin,
+                r['state_id'], r['city_id'], r['area_id'], r.get('location_id'),
+                clean_addr, clean_pin, clean_pin,
                 clean_phone, clean_phone, clean_email, clean_email,
                 clean_website, clean_website, clean_desc, item_status
             ))

@@ -21,6 +21,12 @@ from collections import defaultdict
 import psycopg2
 from psycopg2.extras import execute_values
 
+from services.location_governance_service import (
+    build_clean_listing_slug,
+    clean_location_token,
+    clean_pincode,
+)
+
 CHA_URL = (
     os.getenv("CHA_URL")
     or "postgresql://postgres:Vhk6mbGZnXA7sczJOlFINsUqU6ura5gV50U1kjgtS5VoeSOxw2iRhmXQM23IHVD4@127.0.0.1:15433/cityhangaround?sslmode=disable"
@@ -100,10 +106,14 @@ def sync_listings(dash_conn, cha_conn, limit: int, admin_user_id: int) -> dict:
     print(f"[LISTINGS] Target owner verified: id={user_row[0]}, email={user_row[1]}")
 
     # Preload live CHA valid FK sets
-    cha_cur.execute("SELECT id, city_slug FROM public.cities;")
+    cha_cur.execute("SELECT id, city_name FROM public.cities;")
     cha_cities = {r[0]: (r[1] or "city") for r in cha_cur.fetchall()}
-    cha_cur.execute("SELECT id FROM public.states;")
-    cha_states = {r[0] for r in cha_cur.fetchall()}
+    cha_cur.execute("SELECT id, state_name FROM public.states;")
+    cha_states = {r[0]: (r[1] or "") for r in cha_cur.fetchall()}
+    cha_cur.execute("SELECT id FROM public.areas;")
+    cha_areas = {r[0] for r in cha_cur.fetchall()}
+    cha_cur.execute("SELECT id FROM public.locations WHERE location_type = 'area';")
+    cha_locations = {r[0] for r in cha_cur.fetchall()}
     cha_cur.execute("SELECT id FROM public.page_categories;")
     cha_cats = {r[0] for r in cha_cur.fetchall()}
     cha_cur.execute("SELECT LOWER(item_slug) FROM public.pages WHERE item_slug IS NOT NULL;")
@@ -117,24 +127,27 @@ def sync_listings(dash_conn, cha_conn, limit: int, admin_user_id: int) -> dict:
     cha_cur.execute("SELECT setval('public.page_category_id_seq', COALESCE((SELECT MAX(id) FROM public.page_category), 0) + 1, false);")
     cha_conn.commit()
 
-    # Select diverse clean candidates from gold_mart.listing_master_clean
+    # Select diverse clean candidates from gold_mart.listing_master_clean (strictly requiring verified area_id + location_id)
     dash_cur.execute("""
         WITH ranked AS (
             SELECT
                 master_listing_id, primary_source_id, business_name,
                 cleaned_phone, email, website_url, cleaned_address, pincode,
+                area, cha_area_id, cha_location_id,
                 cha_city_id, cha_state_id, cha_category_id, cha_category_name,
                 latitude, longitude,
                 ROW_NUMBER() OVER (
                     PARTITION BY cha_category_id
-                    ORDER BY has_valid_geo DESC, (source_pools = 'both') DESC, master_listing_id ASC
+                    ORDER BY (pin_status = 'PIN_VERIFIED') DESC, has_valid_geo DESC, (source_pools = 'both') DESC, master_listing_id ASC
                 ) AS rn
             FROM gold_mart.listing_master_clean lm
             LEFT JOIN gold_mart.synced_pages sp ON sp.source_id = lm.primary_source_id
             LEFT JOIN ref_cha.existing_pages ep ON ep.db_primary_id = lm.primary_source_id::text
             WHERE lm.readiness_status = 'SYNC_READY_FULL'
+              AND lm.location_status = 'LOC_VERIFIED_COMPLETE'
               AND lm.cha_city_id IS NOT NULL
               AND lm.cha_state_id IS NOT NULL
+              AND lm.cha_area_id IS NOT NULL
               AND lm.cha_category_id IS NOT NULL
               AND sp.source_id IS NULL
               AND ep.db_primary_id IS NULL
@@ -142,6 +155,7 @@ def sync_listings(dash_conn, cha_conn, limit: int, admin_user_id: int) -> dict:
         SELECT
             master_listing_id, primary_source_id, business_name,
             cleaned_phone, email, website_url, cleaned_address, pincode,
+            area, cha_area_id, cha_location_id,
             cha_city_id, cha_state_id, cha_category_id, cha_category_name,
             latitude, longitude
         FROM ranked
@@ -168,28 +182,36 @@ def sync_listings(dash_conn, cha_conn, limit: int, admin_user_id: int) -> dict:
             break
         (
             ml_id, src_id, title, phone, email, website, addr, pin,
+            area_name, area_id, location_id,
             city_id, state_id, cat_id, cat_name, lat, lng
         ) = row
 
         str_src_id = str(src_id).strip()
         if str_src_id in existing_db_ids:
             continue
-        if city_id not in cha_cities or state_id not in cha_states or cat_id not in cha_cats:
+        if (
+            city_id not in cha_cities
+            or state_id not in cha_states
+            or area_id not in cha_areas
+            or (location_id is not None and location_id not in cha_locations)
+            or cat_id not in cha_cats
+        ):
             continue
 
-        title_clean = str(title).strip()[:240]
-        addr_clean = str(addr).strip()[:300]
-        phone_clean = str(phone).strip()[:50]
-        email_clean = str(email).strip()[:100] if email else None
-        web_clean = str(website).strip()[:250] if website else None
-        pin_clean = str(pin).strip()[:20] if pin else None
+        title_clean = clean_location_token(title, 240)
+        addr_clean = clean_location_token(addr, 300)
+        phone_clean = clean_location_token(phone, 50)
+        area_clean = clean_location_token(area_name, 200)
+        email_clean = clean_location_token(email, 100)
+        web_clean = clean_location_token(website, 250)
+        pin_clean = clean_pincode(pin)
 
-        city_slug = slugify_page(cha_cities[city_id])
-        shash = hashlib.md5(f"lm:{ml_id}:{src_id}".encode()).hexdigest()[:6]
-        slug = f"{slugify_page(title_clean)}-{city_slug}-{shash}"
-        while slug in used_slugs:
-            shash = hashlib.md5(f"{slug}:x".encode()).hexdigest()[:6]
-            slug = f"{slugify_page(title_clean)}-{city_slug}-{shash}"
+        if not title_clean or not addr_clean or not phone_clean or not area_clean:
+            continue
+
+        slug = build_clean_listing_slug(
+            title_clean, area_clean, cha_cities[city_id], cha_states[state_id], used_slugs
+        )
 
         chk = listing_checksum({
             "title": title_clean, "address": addr_clean, "pincode": pin_clean,
@@ -201,18 +223,21 @@ def sync_listings(dash_conn, cha_conn, limit: int, admin_user_id: int) -> dict:
             cha_cur.execute("""
                 INSERT INTO public.pages (
                     user_id, db_primary_id, title, item_slug, page_type,
-                    category_id, country_id, state_id, city_id, address, pincode,
+                    category_id, country_id, state_id, city_id, area_id, location_id,
+                    address, pincode, postal_code,
                     item_phone, primary_phone, item_email, email, item_website, website,
                     item_status, claim_status, ownership_status, created_at, updated_at
                 ) VALUES (
                     %s, %s, %s, %s, 'business',
                     %s, 101, %s, %s, %s, %s,
+                    %s, %s, %s,
                     %s, %s, %s, %s, %s, %s,
                     2, false, 'unclaimed', NOW(), NOW()
                 ) RETURNING id;
             """, (
                 admin_user_id, src_id, title_clean, slug,
-                str(cat_id), state_id, city_id, addr_clean, pin_clean,
+                str(cat_id), state_id, city_id, area_id, location_id,
+                addr_clean, pin_clean, pin_clean,
                 phone_clean, phone_clean, email_clean, email_clean, web_clean, web_clean,
             ))
             cha_page_id = cha_cur.fetchone()[0]

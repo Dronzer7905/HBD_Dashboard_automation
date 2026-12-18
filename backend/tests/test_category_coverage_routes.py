@@ -86,7 +86,7 @@ class TestCategoryCoverageRoutes(unittest.TestCase):
             ]),
         ]
 
-        res = self.client.get("/api/category-coverage/listings?group_by=category&sort_by=category_name&sort_dir=asc")
+        res = self.client.get("/api/category-coverage/listings?source=item_data&group_by=category&sort_by=category_name&sort_dir=asc")
         self.assertEqual(res.status_code, 200)
         data = res.get_json()["data"]
         self.assertEqual(data["summary"]["total_listings"], 1000)
@@ -95,6 +95,24 @@ class TestCategoryCoverageRoutes(unittest.TestCase):
         self.assertEqual(data["items"][0]["status"], "CHA_MAPPED")
         self.assertEqual(data["items"][1]["status"], "UNMAPPED")
         self.assertEqual(data["items"][1]["listing_count"], 200)
+
+    @patch.object(coverage_mod, "db")
+    def test_listings_canonical_master_default(self, mock_db):
+        mock_db.session.execute.side_effect = [
+            _FakeResult(row=(2167279, 1923885, 243394, 1712532, 3147, 211353)),
+            _FakeResult(scalar_val=2),
+            _FakeResult(rows=[
+                ("Pharmacy", "", "Pharmacy", 1362, "Pharmacy", "CHA_MAPPED", 52620),
+                ("MISSING_OR_NOISE", "", "MISSING_OR_NOISE", None, None, "MISSING_OR_NOISE", 221333),
+            ]),
+        ]
+        res = self.client.get("/api/category-coverage/listings?refresh=true")
+        self.assertEqual(res.status_code, 200)
+        data = res.get_json()["data"]
+        self.assertEqual(data["source"], "listing_master")
+        self.assertEqual(data["summary"]["total_listings"], 2167279)
+        self.assertEqual(data["items"][0]["status"], "CHA_MAPPED")
+        self.assertEqual(data["items"][1]["status"], "MISSING_OR_NOISE")
 
     def test_safe_int_bounds(self):
         self.assertEqual(coverage_mod._safe_int("9999", 50, 1, 200), 200)

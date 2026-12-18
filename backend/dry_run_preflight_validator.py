@@ -6,6 +6,13 @@ import time
 import psycopg2
 from psycopg2.extras import execute_batch
 
+from services.location_governance_service import (
+    PLACEHOLDER_TOKENS,
+    clean_location_token,
+    clean_pincode,
+    is_placeholder as gov_is_placeholder,
+)
+
 DST_URL = (
     os.getenv("DASH_URL")
     or os.getenv("SQLALCHEMY_DATABASE_URI")
@@ -14,24 +21,16 @@ DST_URL = (
 if DST_URL.startswith("postgresql+psycopg2://"):
     DST_URL = DST_URL.replace("postgresql+psycopg2://", "postgresql://", 1)
 
-PLACEHOLDER_TOKENS = {"", "na", "n/a", "null", "none", "nan", "nat", "-", "--", "nil"}
-
-
 def _is_placeholder(val) -> bool:
-    """Return True if value is a literal NA/N/A/null/placeholder string."""
+    """Return True if value is a literal NA/N/A/null/unknown/placeholder string."""
     if val is None:
         return False
     return str(val).strip().lower() in PLACEHOLDER_TOKENS
 
 
 def _clean_field(val, max_len=None):
-    """Strip whitespace and reject literal placeholder tokens by returning None."""
-    if val is None:
-        return None
-    s = str(val).strip()
-    if s.lower() in PLACEHOLDER_TOKENS:
-        return None
-    return s[:max_len] if max_len else s
+    """Strip whitespace/control chars and reject placeholder tokens by returning None."""
+    return clean_location_token(val, max_len=max_len or 500)
 
 
 def _is_valid_phone(phone) -> bool:

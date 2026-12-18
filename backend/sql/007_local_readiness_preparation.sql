@@ -17,8 +17,28 @@ CREATE TABLE IF NOT EXISTS gold_mart.listing_master (
     area VARCHAR(255),
     city VARCHAR(255),
     state VARCHAR(255),
+    cha_country_id INT NOT NULL DEFAULT 101,
     cha_city_id BIGINT,
     cha_state_id BIGINT,
+    cha_area_id BIGINT,
+    cha_location_id BIGINT,
+    location_status VARCHAR(40) NOT NULL DEFAULT 'LOC_INCOMPLETE' CHECK (
+        location_status IN (
+            'LOC_VERIFIED_COMPLETE',
+            'LOC_MISSING_AREA',
+            'LOC_CONFLICT_BLOCKED',
+            'LOC_INCOMPLETE'
+        )
+    ),
+    pin_status VARCHAR(30) NOT NULL DEFAULT 'PIN_MISSING' CHECK (
+        pin_status IN (
+            'PIN_VERIFIED',
+            'PIN_UNVERIFIED',
+            'PIN_MISSING',
+            'PIN_CONFLICT_BLOCKED'
+        )
+    ),
+    location_conflict_reason TEXT,
     latitude NUMERIC(10, 7),
     longitude NUMERIC(10, 7),
     has_valid_geo BOOLEAN NOT NULL DEFAULT FALSE,
@@ -51,6 +71,7 @@ CREATE TABLE IF NOT EXISTS gold_mart.listing_master (
         readiness_status IN (
             'SYNC_READY_FULL',
             'ENRICH_CONTACTS_NEEDED',
+            'ENRICH_LOCATION_NEEDED',
             'MAP_CATEGORY_NEEDED',
             'NEEDS_BOTH',
             'NOISE_SKIP'
@@ -59,8 +80,32 @@ CREATE TABLE IF NOT EXISTS gold_mart.listing_master (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE gold_mart.listing_master
+    ADD COLUMN IF NOT EXISTS cha_country_id INT NOT NULL DEFAULT 101,
+    ADD COLUMN IF NOT EXISTS cha_area_id BIGINT,
+    ADD COLUMN IF NOT EXISTS cha_location_id BIGINT,
+    ADD COLUMN IF NOT EXISTS location_status VARCHAR(40) NOT NULL DEFAULT 'LOC_INCOMPLETE',
+    ADD COLUMN IF NOT EXISTS pin_status VARCHAR(30) NOT NULL DEFAULT 'PIN_MISSING',
+    ADD COLUMN IF NOT EXISTS location_conflict_reason TEXT;
+
+ALTER TABLE gold_mart.listing_master DROP CONSTRAINT IF EXISTS listing_master_readiness_status_check;
+ALTER TABLE gold_mart.listing_master ADD CONSTRAINT listing_master_readiness_status_check CHECK (
+    readiness_status IN (
+        'SYNC_READY_FULL',
+        'ENRICH_CONTACTS_NEEDED',
+        'ENRICH_LOCATION_NEEDED',
+        'MAP_CATEGORY_NEEDED',
+        'NEEDS_BOTH',
+        'NOISE_SKIP'
+    )
+);
+
 CREATE INDEX IF NOT EXISTS idx_gm_lm_segments
     ON gold_mart.listing_master (contact_segment, category_status, readiness_status);
+CREATE INDEX IF NOT EXISTS idx_gm_lm_loc_status
+    ON gold_mart.listing_master (location_status, pin_status, readiness_status);
+CREATE INDEX IF NOT EXISTS idx_gm_lm_cha_area
+    ON gold_mart.listing_master (cha_area_id, cha_location_id);
 CREATE INDEX IF NOT EXISTS idx_gm_lm_readiness_id
     ON gold_mart.listing_master (readiness_status, master_listing_id);
 CREATE INDEX IF NOT EXISTS idx_gm_lm_city

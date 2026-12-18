@@ -140,6 +140,7 @@ from routes.hbd_cha_alignment_routes import hbd_cha_alignment_bp
 from routes.ingestion_routes import ingestion_bp
 from routes.sync_control_routes import sync_control_bp
 from routes.readiness_matrix_routes import readiness_matrix_bp
+from routes.location_audit_routes import location_audit_bp
 
 # --- Initialize App ---
 load_dotenv(override=True)
@@ -380,6 +381,8 @@ def protect_all_routes():
         or normalized_path.startswith('/api/tiers')
         or normalized_path.startswith('/api/sync-control')
         or normalized_path.startswith('/api/readiness-matrix')
+        or normalized_path.startswith('/api/location-audit')
+        or normalized_path.startswith('/api/location-master')
     ):
         return None
 
@@ -438,6 +441,7 @@ app.register_blueprint(hbd_reports_bp, url_prefix="/api/hbd-reports")
 app.register_blueprint(ingestion_bp, url_prefix="/api")
 app.register_blueprint(sync_control_bp, url_prefix="/api/sync-control")
 app.register_blueprint(readiness_matrix_bp, url_prefix="/api/readiness-matrix")
+app.register_blueprint(location_audit_bp, url_prefix="/api/location-audit")
 
 # --- Register Listing & Product Blueprints (Batch) ---
 blueprints_listing = [

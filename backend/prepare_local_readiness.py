@@ -166,13 +166,18 @@ def build_listing_master_sql(cur) -> Dict[str, Any]:
             m.id::bigint AS src_id,
             REGEXP_REPLACE(TRIM(m.business_name), '\s+', ' ', 'g') AS bname,
             (LOWER(REGEXP_REPLACE(TRIM(m.business_name), '\s+', ' ', 'g')) || '|' ||
-             LOWER(REGEXP_REPLACE(TRIM(COALESCE(NULLIF(m.city, ''), '')), '\s+', ' ', 'g'))) AS dedup_key,
-            NULLIF(TRIM(m.city), '') AS city_raw,
-            NULLIF(TRIM(m.state), '') AS state_raw,
-            NULLIF(TRIM(m.area), '') AS area_raw,
+             LOWER(REGEXP_REPLACE(TRIM(
+                 CASE WHEN LOWER(TRIM(COALESCE(m.city, ''))) IN ('','na','n/a','null','none','nan','nat','nil','-','--','unknown','not available','city','state','area') THEN '' ELSE m.city END
+             ), '\s+', ' ', 'g'))) AS dedup_key,
+            CASE WHEN LOWER(TRIM(COALESCE(m.city, ''))) IN ('','na','n/a','null','none','nan','nat','nil','-','--','unknown','not available','city','state','area')
+                 THEN NULL ELSE LEFT(REGEXP_REPLACE(TRIM(m.city), '[\r\n\t]+', ' ', 'g'), 255) END AS city_raw,
+            CASE WHEN LOWER(TRIM(COALESCE(m.state, ''))) IN ('','na','n/a','null','none','nan','nat','nil','-','--','unknown','not available','city','state','area')
+                 THEN NULL ELSE LEFT(REGEXP_REPLACE(TRIM(m.state), '[\r\n\t]+', ' ', 'g'), 255) END AS state_raw,
+            CASE WHEN LOWER(TRIM(COALESCE(m.area, ''))) IN ('','na','n/a','null','none','nan','nat','nil','-','--','unknown','not available','city','state','area')
+                 THEN NULL ELSE LEFT(REGEXP_REPLACE(TRIM(m.area), '[\r\n\t]+', ' ', 'g'), 255) END AS area_raw,
             CASE
-                WHEN UPPER(TRIM(COALESCE(m.pincode::text, ''))) IN ('NA','N/A','NULL','NONE','-','','0') THEN NULL
-                ELSE LEFT(TRIM(m.pincode::text), 20)
+                WHEN TRIM(COALESCE(m.pincode::text, '')) ~ '^[1-9][0-9]{5}$' THEN TRIM(m.pincode::text)
+                ELSE NULL
             END AS pincode_clean,
             CASE
                 WHEN REGEXP_REPLACE(COALESCE(m.primary_phone, ''), '\D', '', 'g') ~ '^[0-9]{7,15}$'
@@ -219,13 +224,18 @@ def build_listing_master_sql(cur) -> Dict[str, Any]:
             i."ID"::bigint AS src_id,
             REGEXP_REPLACE(TRIM(i.name), '\s+', ' ', 'g') AS bname,
             (LOWER(REGEXP_REPLACE(TRIM(i.name), '\s+', ' ', 'g')) || '|' ||
-             LOWER(REGEXP_REPLACE(TRIM(COALESCE(NULLIF(i.city, ''), '')), '\s+', ' ', 'g'))) AS dedup_key,
-            NULLIF(TRIM(i.city), '') AS city_raw,
-            NULLIF(TRIM(i.state), '') AS state_raw,
-            NULLIF(TRIM(i.area), '') AS area_raw,
+             LOWER(REGEXP_REPLACE(TRIM(
+                 CASE WHEN LOWER(TRIM(COALESCE(i.city, ''))) IN ('','na','n/a','null','none','nan','nat','nil','-','--','unknown','not available','city','state','area') THEN '' ELSE i.city END
+             ), '\s+', ' ', 'g'))) AS dedup_key,
+            CASE WHEN LOWER(TRIM(COALESCE(i.city, ''))) IN ('','na','n/a','null','none','nan','nat','nil','-','--','unknown','not available','city','state','area')
+                 THEN NULL ELSE LEFT(REGEXP_REPLACE(TRIM(i.city), '[\r\n\t]+', ' ', 'g'), 255) END AS city_raw,
+            CASE WHEN LOWER(TRIM(COALESCE(i.state, ''))) IN ('','na','n/a','null','none','nan','nat','nil','-','--','unknown','not available','city','state','area')
+                 THEN NULL ELSE LEFT(REGEXP_REPLACE(TRIM(i.state), '[\r\n\t]+', ' ', 'g'), 255) END AS state_raw,
+            CASE WHEN LOWER(TRIM(COALESCE(i.area, ''))) IN ('','na','n/a','null','none','nan','nat','nil','-','--','unknown','not available','city','state','area')
+                 THEN NULL ELSE LEFT(REGEXP_REPLACE(TRIM(i.area), '[\r\n\t]+', ' ', 'g'), 255) END AS area_raw,
             CASE
-                WHEN UPPER(TRIM(COALESCE(i.pincode::text, ''))) IN ('NA','N/A','NULL','NONE','-','','0') THEN NULL
-                ELSE LEFT(TRIM(i.pincode::text), 20)
+                WHEN TRIM(COALESCE(i.pincode::text, '')) ~ '^[1-9][0-9]{5}$' THEN TRIM(i.pincode::text)
+                ELSE NULL
             END AS pincode_clean,
             CASE
                 WHEN REGEXP_REPLACE(COALESCE(i.phone_no_1, ''), '\D', '', 'g') ~ '^[0-9]{7,15}$'
@@ -283,21 +293,66 @@ def build_listing_master_sql(cur) -> Dict[str, Any]:
             MAX(phone2_clean) AS any_phone2,
             MAX(email_clean) AS any_email,
             MAX(web_clean) AS any_web,
+            MAX(state_raw) AS any_state,
+            MAX(area_raw) AS any_area,
+            MAX(pincode_clean) AS any_pincode,
             MAX(lat_clean) AS any_lat,
             MAX(lng_clean) AS any_lng
         FROM _tmp_raw_listings
         GROUP BY dedup_key;
 
-        WITH clean_city_lookup AS (
-            SELECT DISTINCT ON (LOWER(TRIM(city_name)))
-                LOWER(TRIM(city_name)) AS city_key,
-                id AS cha_city_id,
-                state_id AS cha_state_id
-            FROM ref_cha.cities
-            WHERE city_name IS NOT NULL AND TRIM(city_name) <> ''
-            ORDER BY LOWER(TRIM(city_name)), id ASC
-        ),
-        best_base AS (
+        CREATE TEMP TABLE _tmp_pin_state ON COMMIT DROP AS
+        SELECT
+            pincode,
+            MIN(state_name) AS pin_state,
+            MIN(cha_state_id) AS pin_cha_state_id
+        FROM ref_cha.india_post_pincodes
+        WHERE cha_state_id IS NOT NULL
+        GROUP BY pincode
+        HAVING COUNT(DISTINCT cha_state_id) = 1;
+        CREATE INDEX ON _tmp_pin_state (pincode);
+
+        CREATE TEMP TABLE _tmp_single_state_city ON COMMIT DROP AS
+        SELECT
+            alias_city_key AS city_key,
+            MIN(cha_state_id) AS cha_state_id
+        FROM ref_cha.india_city_aliases
+        GROUP BY alias_city_key
+        HAVING COUNT(DISTINCT cha_state_id) = 1;
+        CREATE INDEX ON _tmp_single_state_city (city_key);
+
+        CREATE TEMP TABLE _tmp_city_canon ON COMMIT DROP AS
+        SELECT DISTINCT ON (cha_city_id)
+            cha_city_id,
+            cha_state_id,
+            LOWER(canonical_city_name) AS canon_city_key
+        FROM ref_cha.india_city_aliases
+        WHERE cha_city_id IS NOT NULL
+        ORDER BY cha_city_id, alias_id ASC;
+        CREATE INDEX ON _tmp_city_canon (cha_city_id);
+
+        CREATE TEMP TABLE _tmp_area_lookup ON COMMIT DROP AS
+        SELECT DISTINCT ON (cc.cha_state_id, cc.canon_city_key, LOWER(REGEXP_REPLACE(TRIM(a.area_name), '\s+', '', 'g')))
+            a.city_id,
+            cc.cha_state_id,
+            cc.canon_city_key,
+            LOWER(TRIM(a.area_name)) AS area_key_exact,
+            LOWER(REGEXP_REPLACE(TRIM(a.area_name), '\s+', '', 'g')) AS area_key_compact,
+            LOWER(REGEXP_REPLACE(TRIM(REGEXP_REPLACE(a.area_name, '\s+(?:[SBH]\.?O\.?|G\.?P\.?O\.?)(?:\s*\([^)]*\))?$', '', 'i')), '\s+', '', 'g')) AS area_key_po_stripped,
+            a.id AS cha_area_id,
+            a.area_name AS canonical_area_name,
+            mm.location_id AS cha_location_id
+        FROM ref_cha.areas a
+        JOIN _tmp_city_canon cc ON cc.cha_city_id = a.city_id
+        LEFT JOIN ref_cha.location_migration_map mm
+          ON mm.source_table = 'areas' AND mm.source_id = a.id
+        WHERE a.area_name IS NOT NULL AND TRIM(a.area_name) <> ''
+        ORDER BY cc.cha_state_id, cc.canon_city_key, LOWER(REGEXP_REPLACE(TRIM(a.area_name), '\s+', '', 'g')), a.id ASC;
+        CREATE INDEX ON _tmp_area_lookup (cha_state_id, canon_city_key, area_key_exact);
+        CREATE INDEX ON _tmp_area_lookup (cha_state_id, canon_city_key, area_key_compact);
+        CREATE INDEX ON _tmp_area_lookup (cha_state_id, canon_city_key, area_key_po_stripped);
+
+        WITH best_base AS (
             SELECT DISTINCT ON (r.dedup_key)
                 r.dedup_key,
                 r.bname AS business_name,
@@ -326,10 +381,12 @@ def build_listing_master_sql(cur) -> Dict[str, Any]:
                 (cc.cha_category_id IS NULL) ASC,
                 (r.phone_clean IS NULL) ASC,
                 (r.addr_clean IS NULL) ASC,
+                (r.area_raw IS NULL) ASC,
+                (r.pincode_clean IS NULL) ASC,
                 r.pool_prio ASC,
                 r.src_id ASC
         ),
-        merged AS (
+        merged_raw AS (
             SELECT
                 b.dedup_key,
                 b.business_name,
@@ -338,10 +395,14 @@ def build_listing_master_sql(cur) -> Dict[str, Any]:
                 COALESCE(b.email_clean, s.any_email) AS email,
                 COALESCE(b.web_clean, s.any_web) AS website_url,
                 b.cleaned_address,
-                b.pincode,
-                b.area,
-                b.city,
-                b.state,
+                COALESCE(
+                    b.pincode,
+                    s.any_pincode,
+                    SUBSTRING(b.cleaned_address FROM '.*\m([1-9][0-9]{5})\M')
+                ) AS candidate_pincode,
+                COALESCE(b.area, s.any_area) AS area_raw_merged,
+                b.city AS city_raw_merged,
+                COALESCE(b.state, s.any_state) AS state_raw_merged,
                 COALESCE(b.lat_clean, s.any_lat) AS latitude,
                 COALESCE(b.lng_clean, s.any_lng) AS longitude,
                 b.raw_category,
@@ -356,33 +417,99 @@ def build_listing_master_sql(cur) -> Dict[str, Any]:
             FROM best_base b
             JOIN _tmp_pool_stats s ON b.dedup_key = s.dedup_key
         ),
-        classified AS (
+        resolved_state AS (
             SELECT
                 m.*,
-                cl.cha_city_id,
-                cl.cha_state_id,
-                (m.latitude IS NOT NULL AND m.longitude IS NOT NULL) AS has_valid_geo,
-                (COALESCE(m.cha_category_name, m.cleaned_category, '') ~* '(supermarket|grocery|kirana|general\s+store|departmental|fruit|vegetable|pharma|chemist|medical\s+store|cloth|garment|apparel|fashion|boutique|saree|textile|footwear|shoe|jewel|gold|electronics?|mobile|computer|laptop|appliance|furniture|hardware|electrical\s+shop|cosmetic|beauty|salon|bakery|sweet|mithai|gift|toy|book|stationery|optical|sports|pet\s+shop|florist|shopping)') AS is_retail,
+                COALESCE(sa.cha_state_id, ssc.cha_state_id, ps.pin_cha_state_id) AS cha_state_id,
+                COALESCE(sa.canonical_state, rs_st.state_name, ps.pin_state, m.state_raw_merged) AS canonical_state,
+                ps.pin_cha_state_id,
+                ps.pin_state
+            FROM merged_raw m
+            LEFT JOIN ref_cha.india_state_aliases sa
+              ON LOWER(TRIM(REGEXP_REPLACE(COALESCE(m.state_raw_merged, ''), '\s*&\s*', ' and ', 'g'))) = sa.alias_key
+            LEFT JOIN _tmp_single_state_city ssc
+              ON sa.cha_state_id IS NULL
+             AND LOWER(TRIM(COALESCE(m.city_raw_merged, ''))) = ssc.city_key
+            LEFT JOIN _tmp_pin_state ps
+              ON m.candidate_pincode = ps.pincode
+            LEFT JOIN ref_cha.states rs_st
+              ON rs_st.id = ssc.cha_state_id
+        ),
+        resolved_city AS (
+            SELECT
+                rs.*,
+                ica.cha_city_id,
+                COALESCE(ica.canonical_city_name, rs.city_raw_merged) AS canonical_city
+            FROM resolved_state rs
+            LEFT JOIN ref_cha.india_city_aliases ica
+              ON ica.cha_state_id = rs.cha_state_id
+             AND ica.alias_city_key = LOWER(TRIM(COALESCE(rs.city_raw_merged, '')))
+        ),
+        resolved_area AS (
+            SELECT
+                rc.*,
+                COALESCE(al_ex.cha_area_id, al_cp.cha_area_id, al_po.cha_area_id) AS cha_area_id,
+                COALESCE(al_ex.cha_location_id, al_cp.cha_location_id, al_po.cha_location_id) AS cha_location_id,
+                COALESCE(al_ex.canonical_area_name, al_cp.canonical_area_name, al_po.canonical_area_name, rc.area_raw_merged) AS canonical_area,
                 CASE
-                    WHEN m.cleaned_phone IS NOT NULL AND m.cleaned_address IS NOT NULL THEN 'CLEAN_FULL_CONTACT'
-                    WHEN m.cleaned_phone IS NOT NULL AND m.cleaned_address IS NULL THEN 'PHONE_ONLY_MISSING_ADDR'
-                    WHEN m.cleaned_phone IS NULL AND m.cleaned_address IS NOT NULL THEN 'ADDR_ONLY_MISSING_PHONE'
+                    WHEN rc.candidate_pincode IS NULL THEN 'PIN_MISSING'
+                    WHEN rc.pin_cha_state_id IS NOT NULL AND rc.cha_state_id IS NOT NULL AND rc.pin_cha_state_id <> rc.cha_state_id THEN 'PIN_CONFLICT_BLOCKED'
+                    WHEN rc.pin_cha_state_id IS NOT NULL THEN 'PIN_VERIFIED'
+                    ELSE 'PIN_UNVERIFIED'
+                END AS pin_status,
+                CASE
+                    WHEN rc.pin_cha_state_id IS NOT NULL AND rc.cha_state_id IS NOT NULL AND rc.pin_cha_state_id <> rc.cha_state_id
+                    THEN 'PIN ' || rc.candidate_pincode || ' belongs to ' || COALESCE(rc.pin_state, 'other state') || ', conflicts with ' || COALESCE(rc.canonical_state, '')
+                    ELSE NULL
+                END AS location_conflict_reason
+            FROM resolved_city rc
+            LEFT JOIN _tmp_area_lookup al_ex
+              ON al_ex.cha_state_id = rc.cha_state_id
+             AND al_ex.canon_city_key = LOWER(COALESCE(rc.canonical_city, ''))
+             AND al_ex.area_key_exact = LOWER(TRIM(COALESCE(rc.area_raw_merged, '')))
+            LEFT JOIN _tmp_area_lookup al_cp
+              ON al_ex.cha_area_id IS NULL
+             AND al_cp.cha_state_id = rc.cha_state_id
+             AND al_cp.canon_city_key = LOWER(COALESCE(rc.canonical_city, ''))
+             AND al_cp.area_key_compact = LOWER(REGEXP_REPLACE(TRIM(COALESCE(rc.area_raw_merged, '')), '\s+', '', 'g'))
+            LEFT JOIN _tmp_area_lookup al_po
+              ON al_ex.cha_area_id IS NULL AND al_cp.cha_area_id IS NULL
+             AND al_po.cha_state_id = rc.cha_state_id
+             AND al_po.canon_city_key = LOWER(COALESCE(rc.canonical_city, ''))
+             AND al_po.area_key_po_stripped = LOWER(REGEXP_REPLACE(TRIM(REGEXP_REPLACE(COALESCE(rc.area_raw_merged, ''), '\s+(?:[SBH]\.?O\.?|G\.?P\.?O\.?)(?:\s*\([^)]*\))?$', '', 'i')), '\s+', '', 'g'))
+        ),
+        classified AS (
+            SELECT
+                ra.*,
+                CASE WHEN ra.pin_status = 'PIN_CONFLICT_BLOCKED' THEN NULL ELSE ra.candidate_pincode END AS clean_pincode,
+                (ra.latitude IS NOT NULL AND ra.longitude IS NOT NULL) AS has_valid_geo,
+                (COALESCE(ra.cha_category_name, ra.cleaned_category, '') ~* '(supermarket|grocery|kirana|general\s+store|departmental|fruit|vegetable|pharma|chemist|medical\s+store|cloth|garment|apparel|fashion|boutique|saree|textile|footwear|shoe|jewel|gold|electronics?|mobile|computer|laptop|appliance|furniture|hardware|electrical\s+shop|cosmetic|beauty|salon|bakery|sweet|mithai|gift|toy|book|stationery|optical|sports|pet\s+shop|florist|shopping)') AS is_retail,
+                CASE
+                    WHEN ra.cleaned_phone IS NOT NULL AND ra.cleaned_address IS NOT NULL THEN 'CLEAN_FULL_CONTACT'
+                    WHEN ra.cleaned_phone IS NOT NULL AND ra.cleaned_address IS NULL THEN 'PHONE_ONLY_MISSING_ADDR'
+                    WHEN ra.cleaned_phone IS NULL AND ra.cleaned_address IS NOT NULL THEN 'ADDR_ONLY_MISSING_PHONE'
                     ELSE 'MISSING_BOTH'
                 END AS contact_segment,
                 CASE
-                    WHEN m.cha_category_id IS NOT NULL THEN 'CHA_MAPPED'
-                    WHEN NULLIF(TRIM(COALESCE(m.cleaned_category, m.raw_category, '')), '') IS NULL
-                      OR m.match_type = 'NOISE_TAG'
-                      OR TRIM(COALESCE(m.cleaned_category, m.raw_category, '')) ~* '^(?:\d+(?:\.\d+)?\s*stars?|others?|na|n/a|null|none|-+|\[\])$'
+                    WHEN ra.cha_category_id IS NOT NULL THEN 'CHA_MAPPED'
+                    WHEN NULLIF(TRIM(COALESCE(ra.cleaned_category, ra.raw_category, '')), '') IS NULL
+                      OR ra.match_type = 'NOISE_TAG'
+                      OR TRIM(COALESCE(ra.cleaned_category, ra.raw_category, '')) ~* '^(?:\d+(?:\.\d+)?\s*stars?|others?|na|n/a|null|none|-+|\[\])$'
                     THEN 'MISSING_OR_NOISE'
                     ELSE 'UNMAPPED_VALID_CAT'
-                END AS category_status
-            FROM merged m
-            LEFT JOIN clean_city_lookup cl ON LOWER(TRIM(COALESCE(m.city, ''))) = cl.city_key
+                END AS category_status,
+                CASE
+                    WHEN ra.pin_status = 'PIN_CONFLICT_BLOCKED' THEN 'LOC_CONFLICT_BLOCKED'
+                    WHEN ra.cha_state_id IS NOT NULL AND ra.cha_city_id IS NOT NULL AND ra.cha_area_id IS NOT NULL AND ra.canonical_area IS NOT NULL THEN 'LOC_VERIFIED_COMPLETE'
+                    WHEN ra.cha_state_id IS NOT NULL AND ra.cha_city_id IS NOT NULL THEN 'LOC_MISSING_AREA'
+                    ELSE 'LOC_INCOMPLETE'
+                END AS location_status
+            FROM resolved_area ra
         )
         INSERT INTO gold_mart.listing_master (
             dedup_key, business_name, cleaned_phone, secondary_phone, email, website_url,
-            cleaned_address, pincode, area, city, state, cha_city_id, cha_state_id,
+            cleaned_address, pincode, area, city, state, cha_country_id, cha_city_id, cha_state_id,
+            cha_area_id, cha_location_id, location_status, pin_status, location_conflict_reason,
             latitude, longitude, has_valid_geo,
             raw_category, cleaned_category, cha_category_id, cha_category_name,
             business_domain, is_retail,
@@ -397,12 +524,18 @@ def build_listing_master_sql(cur) -> Dict[str, Any]:
             email,
             website_url,
             cleaned_address,
-            pincode,
-            LEFT(area, 255),
-            LEFT(city, 255),
-            LEFT(state, 255),
+            clean_pincode,
+            LEFT(canonical_area, 255),
+            LEFT(canonical_city, 255),
+            LEFT(canonical_state, 255),
+            101,
             cha_city_id,
             cha_state_id,
+            cha_area_id,
+            cha_location_id,
+            location_status,
+            pin_status,
+            location_conflict_reason,
             latitude,
             longitude,
             has_valid_geo,
@@ -419,7 +552,8 @@ def build_listing_master_sql(cur) -> Dict[str, Any]:
             contact_segment,
             category_status,
             CASE
-                WHEN category_status = 'CHA_MAPPED' AND contact_segment = 'CLEAN_FULL_CONTACT' THEN 'SYNC_READY_FULL'
+                WHEN category_status = 'CHA_MAPPED' AND contact_segment = 'CLEAN_FULL_CONTACT' AND location_status = 'LOC_VERIFIED_COMPLETE' THEN 'SYNC_READY_FULL'
+                WHEN category_status = 'CHA_MAPPED' AND contact_segment = 'CLEAN_FULL_CONTACT' THEN 'ENRICH_LOCATION_NEEDED'
                 WHEN category_status = 'CHA_MAPPED' THEN 'ENRICH_CONTACTS_NEEDED'
                 WHEN contact_segment = 'CLEAN_FULL_CONTACT' THEN 'MAP_CATEGORY_NEEDED'
                 WHEN category_status = 'UNMAPPED_VALID_CAT' THEN 'NEEDS_BOTH'
@@ -536,7 +670,14 @@ def build_snapshot_payload(cur) -> Dict[str, Any]:
             COALESCE(SUM(merged_row_count), 0) AS raw_rows_collapsed,
             COUNT(*) FILTER (WHERE source_pools = 'master_table') AS pool_master_only,
             COUNT(*) FILTER (WHERE source_pools = 'item_data') AS pool_item_only,
-            COUNT(*) FILTER (WHERE source_pools = 'both') AS pool_both_enriched
+            COUNT(*) FILTER (WHERE source_pools = 'both') AS pool_both_enriched,
+            COUNT(*) FILTER (WHERE location_status = 'LOC_VERIFIED_COMPLETE') AS loc_verified_complete,
+            COUNT(*) FILTER (WHERE location_status = 'LOC_MISSING_AREA') AS loc_missing_area_blocked,
+            COUNT(*) FILTER (WHERE location_status = 'LOC_CONFLICT_BLOCKED') AS loc_conflict_blocked,
+            COUNT(*) FILTER (WHERE location_status = 'LOC_INCOMPLETE') AS loc_incomplete_blocked,
+            COUNT(*) FILTER (WHERE pin_status = 'PIN_VERIFIED') AS pin_verified,
+            COUNT(*) FILTER (WHERE pin_status = 'PIN_MISSING') AS pin_missing,
+            COUNT(*) FILTER (WHERE pin_status = 'PIN_CONFLICT_BLOCKED') AS pin_conflict_blocked
         FROM gold_mart.listing_master;
     """)
     r = cur.fetchone()
@@ -554,7 +695,48 @@ def build_snapshot_payload(cur) -> Dict[str, Any]:
         "pool_master_only": int(r[7]),
         "pool_item_only": int(r[8]),
         "pool_both_enriched": int(r[9]),
+        "loc_verified_complete": int(r[10]),
+        "loc_missing_area_blocked": int(r[11]),
+        "loc_conflict_blocked": int(r[12]),
+        "loc_incomplete_blocked": int(r[13]),
+        "pin_verified": int(r[14]),
+        "pin_missing": int(r[15]),
+        "pin_conflict_blocked": int(r[16]),
     }
+
+    cur.execute("""
+        SELECT
+            COUNT(*) FILTER (WHERE lm.readiness_status = 'SYNC_READY_FULL' AND sp.source_id IS NULL AND ep.db_primary_id IS NULL) AS sync_ready_unsynced,
+            COUNT(*) FILTER (WHERE lm.readiness_status = 'SYNC_READY_FULL' AND lm.pin_status = 'PIN_VERIFIED' AND sp.source_id IS NULL AND ep.db_primary_id IS NULL) AS sync_ready_unsynced_with_pin
+        FROM gold_mart.listing_master lm
+        LEFT JOIN gold_mart.synced_pages sp ON sp.source_id = lm.primary_source_id
+        LEFT JOIN ref_cha.existing_pages ep ON ep.db_primary_id = lm.primary_source_id::text;
+    """)
+    unsync_r = cur.fetchone()
+    listing_summary["sync_ready_unsynced"] = int(unsync_r[0] or 0)
+    listing_summary["sync_ready_unsynced_with_pin"] = int(unsync_r[1] or 0)
+
+    cur.execute("""
+        SELECT
+            location_status,
+            pin_status,
+            COUNT(*)::bigint AS total_count,
+            COUNT(*) FILTER (WHERE contact_segment = 'CLEAN_FULL_CONTACT' AND category_status = 'CHA_MAPPED')::bigint AS cat_clean_count,
+            COUNT(*) FILTER (WHERE readiness_status = 'SYNC_READY_FULL')::bigint AS sync_ready_count
+        FROM gold_mart.listing_master
+        GROUP BY 1, 2
+        ORDER BY 3 DESC;
+    """)
+    listing_location_matrix = [
+        {
+            "location_status": row[0],
+            "pin_status": row[1],
+            "total": int(row[2]),
+            "cat_clean": int(row[3]),
+            "sync_ready": int(row[4]),
+        }
+        for row in cur.fetchall()
+    ]
 
     cur.execute("""
         SELECT contact_segment, category_status, readiness_status, COUNT(*)::bigint AS cnt
@@ -596,6 +778,21 @@ def build_snapshot_payload(cur) -> Dict[str, Any]:
 
     cur.execute("""
         SELECT
+            COUNT(*) FILTER (WHERE pmp.readiness_status = 'SYNC_READY_FULL' AND sci.source_product_id IS NULL) AS prod_unsynced_ready,
+            COUNT(*) FILTER (
+                WHERE pmp.readiness_status = 'SYNC_READY_FULL'
+                  AND sci.source_product_id IS NULL
+                  AND EXISTS (SELECT 1 FROM ref_cha.cha_biz_product_bridge b WHERE b.product_category_id = pmp.cha_product_category_id AND b.is_verified = TRUE)
+            ) AS prod_unsynced_bridged
+        FROM gold_mart.product_master_prep pmp
+        LEFT JOIN gold_mart.synced_catalog_items sci ON sci.source_product_id = pmp.product_id;
+    """)
+    pu_r = cur.fetchone()
+    product_summary["unsynced_ready"] = int(pu_r[0] or 0)
+    product_summary["unsynced_ready_bridged"] = int(pu_r[1] or 0)
+
+    cur.execute("""
+        SELECT
             marketplace_name,
             COUNT(*) AS total,
             COUNT(*) FILTER (WHERE quality_segment = 'CLEAN_COMPLETE') AS clean_complete,
@@ -627,6 +824,7 @@ def build_snapshot_payload(cur) -> Dict[str, Any]:
         "local_database": "testpostgrey",
         "listing_summary": listing_summary,
         "listing_matrix_cells": listing_matrix_cells,
+        "listing_location_matrix": listing_location_matrix,
         "product_summary": product_summary,
         "product_marketplace_matrix": product_marketplace_matrix,
     }

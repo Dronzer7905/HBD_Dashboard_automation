@@ -25,6 +25,7 @@ VALID_CATEGORY_STATUSES = {"CHA_MAPPED", "UNMAPPED_VALID_CAT", "MISSING_OR_NOISE
 VALID_LISTING_READINESS = {
     "SYNC_READY_FULL",
     "ENRICH_CONTACTS_NEEDED",
+    "ENRICH_LOCATION_NEEDED",
     "MAP_CATEGORY_NEEDED",
     "NEEDS_BOTH",
     "NOISE_SKIP",
@@ -89,6 +90,8 @@ def _build_listing_filters():
     category_status = (request.args.get("category_status") or "").strip().upper()
     readiness_status = (request.args.get("readiness_status") or "").strip().upper()
     source_pool = (request.args.get("source_pool") or "").strip().lower()
+    location_status = (request.args.get("location_status") or "").strip().upper()
+    pin_status = (request.args.get("pin_status") or "").strip().upper()
     city = (request.args.get("city") or "").strip()
     search = (request.args.get("search") or "").strip()
 
@@ -111,6 +114,14 @@ def _build_listing_filters():
     if readiness_status in VALID_LISTING_READINESS:
         where_clauses.append("readiness_status = :readiness_status")
         params["readiness_status"] = readiness_status
+
+    if location_status in {"LOC_VERIFIED_COMPLETE", "LOC_MISSING_AREA", "LOC_CONFLICT_BLOCKED", "LOC_INCOMPLETE"}:
+        where_clauses.append("location_status = :location_status")
+        params["location_status"] = location_status
+
+    if pin_status in {"PIN_VERIFIED", "PIN_UNVERIFIED", "PIN_MISSING", "PIN_CONFLICT_BLOCKED"}:
+        where_clauses.append("pin_status = :pin_status")
+        params["pin_status"] = pin_status
 
     if source_pool in {"master_table", "item_data", "both"}:
         where_clauses.append("source_pools = :source_pool")
