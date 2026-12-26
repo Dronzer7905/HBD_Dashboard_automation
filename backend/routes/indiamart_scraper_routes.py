@@ -1,7 +1,4 @@
 from flask import Blueprint, request, jsonify
-import sys
-import os
-import subprocess
 from extensions import db
 from model.scraper_task import ScraperTask
 
@@ -9,90 +6,8 @@ indiamart_scraper_bp = Blueprint('indiamart_scraper_bp', __name__)
 
 @indiamart_scraper_bp.route('/scrape_indiamart', methods=['POST'])
 def scrape_indiamart():
-    try:
-        data = request.get_json() or {}
-        search_term = data.get('search_term')
-        pages = data.get('pages', 1)
-
-        if not search_term:
-            return jsonify({'error': 'search_term is required'}), 400
-            
-        try:
-            pages = int(pages)
-            if pages <= 0:
-                pages = 1
-        except (TypeError, ValueError):
-            pages = 1
-
-        # Check if another IndiaMART scrape task is currently running
-        running_task = ScraperTask.query.filter_by(
-            platform="IndiaMart", 
-            status="RUNNING"
-        ).first()
-        if running_task:
-            return jsonify({
-                "error": f"A scrape job is already active for IndiaMART (Task ID: {running_task.id}). Please wait for it to complete."
-            }), 409
-
-        # Create ScraperTask in MySQL DB to track progress
-        new_task = ScraperTask(
-            platform="IndiaMart",
-            search_query=search_term,
-            location="All India",
-            status="starting",
-            progress=0,
-            total_found=0
-        )
-        db.session.add(new_task)
-        db.session.commit()
-            
-        # Launch scraper inside a background subprocess directly to bypass Celery congestion
-        backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-        
-        cmd = [
-            sys.executable,
-            "-u",
-            "-m", "services.scrapers.indiamart_service",
-            "--search_term", str(search_term),
-            "--pages", str(pages),
-            "--task_id", str(new_task.id)
-        ]
-            
-        # Configure unbuffered UTF-8 environment for subprocess logs
-        env = os.environ.copy()
-        env["PYTHONIOENCODING"] = "utf-8"
-        env["PYTHONUTF8"] = "1"
-        env["PYTHONUNBUFFERED"] = "1"
-        
-        # Open log file
-        log_dir = os.path.join(backend_dir, "logs")
-        os.makedirs(log_dir, exist_ok=True)
-        log_file_path = os.path.join(log_dir, f"indiamart_task_{new_task.id}.log")
-        log_file = open(log_file_path, "a", encoding="utf-8")
-        
-        # Popen runs the process in the background and returns immediately
-        subprocess.Popen(
-            cmd,
-            cwd=backend_dir,
-            env=env,
-            stdout=log_file,
-            stderr=log_file,
-            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-        )
-        
-        # Update task status to RUNNING
-        new_task.status = "RUNNING"
-        db.session.commit()
-        
-        return jsonify({
-            "status": "started", 
-            "task_id": new_task.id,
-            "message": f"IndiaMART scraping job started successfully in background with Task ID {new_task.id}."
-        }), 202
-
-    except Exception as e:
-        db.session.rollback()
-        return jsonify({"error": str(e)}), 500
+    from routes.commerce_routes import legacy_start
+    return legacy_start('indiamart', request.get_json(silent=True) or {})
 
 @indiamart_scraper_bp.route('/scrape_indiamart/db-stats', methods=['GET'])
 def get_indiamart_db_stats():

@@ -8,6 +8,7 @@ from psycopg2.extras import execute_batch
 
 from services.location_governance_service import (
     PLACEHOLDER_TOKENS,
+    build_clean_listing_slug,
     clean_location_token,
     clean_pincode,
     is_placeholder as gov_is_placeholder,
@@ -270,5 +271,129 @@ def run_dry_run_validation(sample_size=10000):
     return summary
 
 
+def stage_verified_gold_queue(sample_size=10000):
+    """Rebuild gold_mart.staged_pages from current SYNC_READY_FULL & LOC_VERIFIED_COMPLETE listings."""
+    start_time = time.time()
+    conn = psycopg2.connect(DST_URL)
+    conn.autocommit = True
+    cur = conn.cursor()
+
+    cur.execute("SELECT LOWER(item_slug) FROM ref_cha.existing_pages WHERE item_slug IS NOT NULL;")
+    used_slugs = {str(r[0]).strip() for r in cur.fetchall() if r[0]}
+    cur.execute("SELECT LOWER(item_slug) FROM gold_mart.synced_pages WHERE item_slug IS NOT NULL;")
+    used_slugs.update(str(r[0]).strip() for r in cur.fetchall() if r[0])
+
+    cur.execute("""
+        SELECT
+            lm.primary_source_id,
+            lm.business_name,
+            lm.cha_category_id,
+            lm.cha_category_name,
+            lm.cha_state_id,
+            lm.cha_city_id,
+            lm.cha_area_id,
+            lm.area,
+            lm.city,
+            lm.state,
+            lm.cleaned_address,
+            lm.pincode,
+            lm.cleaned_phone,
+            lm.email,
+            lm.website_url,
+            lm.latitude,
+            lm.longitude
+        FROM gold_mart.listing_master lm
+        LEFT JOIN gold_mart.synced_pages sp ON sp.source_id = lm.primary_source_id
+        LEFT JOIN ref_cha.existing_pages ep ON ep.db_primary_id = lm.primary_source_id::text
+        WHERE lm.readiness_status = 'SYNC_READY_FULL'
+          AND lm.location_status = 'LOC_VERIFIED_COMPLETE'
+          AND lm.cha_location_id IS NOT NULL
+          AND lm.cha_area_id IS NOT NULL
+          AND lm.cha_city_id IS NOT NULL
+          AND lm.cha_state_id IS NOT NULL
+          AND lm.cha_category_id IS NOT NULL
+          AND sp.source_id IS NULL
+          AND ep.db_primary_id IS NULL
+        ORDER BY lm.has_valid_geo DESC, (lm.pin_status = 'PIN_VERIFIED') DESC, lm.master_listing_id ASC
+        LIMIT %s;
+    """, (int(sample_size),))
+    records = cur.fetchall()
+
+    cur.execute("TRUNCATE TABLE gold_mart.staged_pages;")
+    staged_rows = []
+    for row in records:
+        (
+            src_id, bname, cat_id, cat_name, st_id, ct_id, ar_id,
+            area_name, city_name, state_name, addr, pin, phone, email, web, lat, lng
+        ) = row
+        title = _clean_field(bname, 250)
+        clean_addr = _clean_field(addr, 500)
+        clean_phone = _clean_field(phone, 100)
+        clean_pin = clean_pincode(pin)
+        clean_email = _clean_field(email, 250)
+        clean_website = _clean_field(web, 250)
+        lat_clean, lng_clean = _clean_lat_lng(lat, lng)
+        if not title or not clean_addr or not _is_valid_phone(clean_phone):
+            continue
+        item_slug = build_clean_listing_slug(title, area_name, city_name, state_name, used_slugs)
+        staged_rows.append((
+            str(src_id),
+            str(src_id),
+            title,
+            None,
+            item_slug,
+            "business",
+            cat_id,
+            cat_name,
+            101,
+            st_id,
+            ct_id,
+            ar_id,
+            clean_addr,
+            clean_pin,
+            clean_phone,
+            clean_email,
+            clean_website,
+            lat_clean,
+            lng_clean,
+            2,
+            "VALID",
+            "Verified Gold SYNC_READY_FULL & LOC_VERIFIED_COMPLETE",
+            "PENDING",
+        ))
+
+    insert_sql = """
+        INSERT INTO gold_mart.staged_pages (
+            source_id, db_primary_id, title, subtitle, item_slug, page_type,
+            category_id, category_name, country_id, state_id, city_id, area_id,
+            address, postal_code, phone_number, email, website, lat, lng,
+            item_status, validation_status, validation_notes, sync_status
+        ) VALUES (
+            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+        );
+    """
+    if staged_rows:
+        execute_batch(cur, insert_sql, staged_rows, page_size=1000)
+
+    summary = {
+        "total_processed": len(records),
+        "valid_ready_to_sync": len(staged_rows),
+        "placeholder_na_detected": 0,
+        "missing_required_field": 0,
+        "duration_seconds": round(time.time() - start_time, 2),
+    }
+    conn.close()
+    print(f"[STAGED QUEUE] Rebuilt gold_mart.staged_pages from Gold: {len(staged_rows):,} clean rows in {summary['duration_seconds']}s")
+    return summary
+
+
 if __name__ == "__main__":
-    run_dry_run_validation(10000)
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--source", choices=["gold", "item_data"], default="gold")
+    parser.add_argument("--limit", type=int, default=10000)
+    args = parser.parse_args()
+    if args.source == "item_data":
+        run_dry_run_validation(args.limit)
+    else:
+        stage_verified_gold_queue(args.limit)

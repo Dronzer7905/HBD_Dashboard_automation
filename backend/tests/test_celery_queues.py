@@ -137,7 +137,12 @@ class QueueRoutingTests(unittest.TestCase):
         schedules = self.app.conf.beat_schedule
         self.assertEqual(set(schedules), {'refresh-stats-every-5-mins', 'refresh-top-cities-every-24-hours',
             'auto-sync-locations-daily', 'auto-clean-master-twice-weekly',
-            'auto-clean-product-twice-weekly', 'auto-route-tiers-twice-weekly'})
+            'auto-clean-product-twice-weekly', 'auto-route-tiers-twice-weekly', 'commerce-control-tick'})
+        self.assertEqual(schedules['commerce-control-tick'], {
+            'task': 'tasks.commerce.dispatch_due', 'schedule': 20.0,
+            'options': {'queue': 'default', 'expires': 30}})
+        self.assertEqual(self.route('tasks.commerce.dispatch_due'), 'default')
+        self.assertEqual(self.route('tasks.products.commerce.run'), 'quick_commerce')
         self.assertEqual([schedules[key]['schedule'] for key in ('refresh-stats-every-5-mins',
             'refresh-top-cities-every-24-hours', 'auto-sync-locations-daily')], [300.0, 86400.0, 86400.0])
         for key, hour in [('auto-clean-master-twice-weekly', 1), ('auto-clean-product-twice-weekly', 2),

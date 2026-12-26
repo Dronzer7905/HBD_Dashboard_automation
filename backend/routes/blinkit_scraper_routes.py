@@ -5,10 +5,7 @@ working in the dashboard without any blocking.
 """
 import os
 import json
-import sys
-import subprocess
 from flask import Blueprint, request, jsonify
-from extensions import db
 from model.scraper_task import ScraperTask
 
 blinkit_scraper_bp = Blueprint("blinkit_scraper_bp", __name__)
@@ -39,130 +36,16 @@ def _get_engine():
 
 @blinkit_scraper_bp.route("/scrape_blinkit", methods=["POST"])
 def start_blinkit_scrape():
-    """
-    POST /api/scrape_blinkit
-    Trigger Blinkit automation scraper as a background subprocess.
-    Returns immediately (202) — user can continue working while scraper runs.
-
-    Body (JSON):
-        pincode         str   — delivery pincode (default: "110001")
-        mode            str   — "full" | "categories" | "incremental"
-        max_categories  int   — limit categories (for testing, null = all)
-        resume          bool  — resume from saved state (default: false)
-        selected_categories list[str] — optional: limit to specific L1 category names
-    """
-    try:
-        data = request.get_json(silent=True) or {}
-        pincode             = str(data.get("pincode", "110001")).strip()
-        mode                = str(data.get("mode", "full")).strip()
-        max_categories      = data.get("max_categories")
-        resume              = bool(data.get("resume", False))
-        selected_categories = data.get("selected_categories") or []  # List[str]
-
-        # Validate mode
-        valid_modes = ("full", "categories", "incremental")
-        if mode not in valid_modes:
-            return jsonify({"error": f"Invalid mode '{mode}'. Choose from: {valid_modes}"}), 400
-
-        # Validate max_categories
-        if max_categories is not None:
-            try:
-                max_categories = int(max_categories)
-                if max_categories <= 0:
-                    max_categories = None
-            except (TypeError, ValueError):
-                max_categories = None
-
-        # Create ScraperTask record
-        task = ScraperTask(
-            platform="Blinkit",
-            search_query=f"mode={mode} | pincode={pincode}",
-            location=pincode,
-            status="PENDING",
-            progress=0,
-            total_found=0,
-        )
-        db.session.add(task)
-        db.session.commit()
-        task_id = task.id
-
-        # Build subprocess command
-        cmd = [
-            sys.executable,
-            "-m", "services.scrapers.blinkit_service",
-            "--pincode", str(pincode),
-            "--mode",    str(mode),
-            "--task_id", str(task_id),
-        ]
-        if max_categories:
-            cmd.extend(["--max_categories", str(max_categories)])
-        if resume:
-            cmd.append("--resume")
-        if selected_categories:
-            # Pass as JSON string
-            cmd.extend(["--selected_categories", json.dumps(selected_categories)])
-
-        # Windows-compatible UTF-8 environment
-        env = os.environ.copy()
-        env["PYTHONIOENCODING"] = "utf-8"
-        env["PYTHONUTF8"] = "1"
-
-        # Log file
-        log_dir = os.path.join(BACKEND_DIR, "logs")
-        os.makedirs(log_dir, exist_ok=True)
-        log_file_path = os.path.join(log_dir, f"blinkit_task_{task_id}.log")
-        log_file = open(log_file_path, "a", encoding="utf-8")
-
-        # Launch background subprocess (non-blocking — user can do other work)
-        subprocess.Popen(
-            cmd,
-            cwd=BACKEND_DIR,
-            env=env,
-            stdout=log_file,
-            stderr=log_file,
-            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
-        )
-
-        # Update task status to RUNNING
-        task.status = "RUNNING"
-        db.session.commit()
-
-        return jsonify({
-            "status":              "started",
-            "task_id":             task_id,
-            "message":             f"Blinkit scraper running in background (mode={mode}, pincode={pincode}). You can continue using the dashboard.",
-            "pincode":             pincode,
-            "mode":                mode,
-            "max_categories":      max_categories,
-            "resume":              resume,
-            "selected_categories": selected_categories,
-            "log_file":            log_file_path,
-        }), 202
-
-    except Exception as e:
-        import traceback
-        return jsonify({"error": str(e), "trace": traceback.format_exc()[-500:]}), 500
+    from routes.commerce_routes import legacy_start
+    return legacy_start('blinkit', request.get_json(silent=True) or {})
 
 
 # ── Status ────────────────────────────────────────────────────────────────────
 
 @blinkit_scraper_bp.route("/scrape_blinkit/status", methods=["GET"])
 def get_blinkit_scrape_status():
-    """GET /api/scrape_blinkit/status — latest task + scrape state."""
-    try:
-        task = (
-            ScraperTask.query
-            .filter_by(platform="Blinkit")
-            .order_by(ScraperTask.id.desc())
-            .first()
-        )
-        task_data  = task.to_dict() if task else None
-        state_data = _load_state()
-
-        return jsonify({"task": task_data, "state": state_data}), 200
-
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    from routes.commerce_routes import legacy_status
+    return legacy_status('blinkit')
 
 
 # ── History ───────────────────────────────────────────────────────────────────
@@ -188,33 +71,8 @@ def get_blinkit_scrape_history():
 
 @blinkit_scraper_bp.route("/scrape_blinkit/stop", methods=["POST"])
 def stop_blinkit_scrape():
-    """POST /api/scrape_blinkit/stop — signal stop to running scrape."""
-    try:
-        data    = request.get_json(silent=True) or {}
-        task_id = data.get("task_id")
-
-        if task_id:
-            task = ScraperTask.query.get(task_id)
-        else:
-            task = (
-                ScraperTask.query
-                .filter_by(platform="Blinkit")
-                .filter(ScraperTask.status.in_(["PENDING", "RUNNING"]))
-                .order_by(ScraperTask.id.desc())
-                .first()
-            )
-
-        if not task:
-            return jsonify({"error": "No active Blinkit task found"}), 404
-
-        task.should_stop = True
-        task.status      = "STOPPED"
-        db.session.commit()
-
-        return jsonify({"message": f"Stop signal sent to task #{task.id}", "task_id": task.id}), 200
-
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    from routes.commerce_routes import legacy_stop
+    return legacy_stop('blinkit')
 
 
 # ── Task Logs ─────────────────────────────────────────────────────────────────

@@ -14,11 +14,9 @@ Endpoints:
 """
 
 import os
-import sys
 import csv
 import json
 import shutil
-import subprocess
 import datetime
 import tempfile
 
@@ -119,75 +117,8 @@ def _find_bigbasket_csv(task_id):
 
 @bigbasket_api_bp.route('/scrape_bigbasket', methods=['POST'])
 def scrape_bigbasket():
-    """
-    Start a BigBasket category scrape job.
-
-    Body (JSON):
-        category      (str, required)  — e.g. "Fruits & Vegetables"
-        subcategories (str, optional)  — comma-sep e.g. "Fruits,Vegetables"
-        pages         (int, optional)  — max scroll rounds per page (default 10)
-    """
-    try:
-        data = request.get_json() or {}
-        category = (data.get('category') or '').strip()
-        subcategories = (data.get('subcategories') or '').strip()
-        pages = int(data.get('pages', 10))
-
-        if not category:
-            return jsonify({'error': 'category is required'}), 400
-
-        if pages < 1 or pages > 200:
-            return jsonify({'error': 'pages must be between 1 and 200'}), 400
-
-        # Create DB task record
-        query_label = category
-        if subcategories:
-            query_label += f' | {subcategories}'
-
-        new_task = ScraperTask(
-            platform='BigBasket',
-            search_query=query_label,
-            status='starting',
-            progress=0,
-            total_found=0
-        )
-        db.session.add(new_task)
-        db.session.commit()
-
-        backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-        log_dir = os.path.join(backend_dir, 'logs')
-        os.makedirs(log_dir, exist_ok=True)
-        log_file_path = os.path.join(log_dir, f'bigbasket_task_{new_task.id}.log')
-
-        cmd = [
-            sys.executable,
-            '-m', 'services.scrapers.bigbasket_service',
-            '--category', category,
-            '--pages', str(pages),
-            '--task-id', str(new_task.id),
-        ]
-        if subcategories:
-            cmd.extend(['--subcategories', subcategories])
-
-        env = os.environ.copy()
-        env['PYTHONIOENCODING'] = 'utf-8'
-        env['PYTHONUTF8'] = '1'
-
-        log_file = open(log_file_path, 'a', encoding='utf-8')
-        subprocess.Popen(cmd, cwd=backend_dir, env=env, stdout=log_file, stderr=log_file)
-
-        return jsonify({
-            'status': 'started',
-            'task_id': new_task.id,
-            'message': f'BigBasket scraping started. Category: "{category}". Task ID: {new_task.id}.',
-            'download_url': f'/api/scrape_bigbasket/csv/{new_task.id}',
-            'preview_url': f'/api/scrape_bigbasket/preview/{new_task.id}',
-            'merge_url': f'/api/scrape_bigbasket/merge/{new_task.id}',
-        }), 202
-
-    except Exception as e:
-        db.session.rollback()
-        return jsonify({'error': str(e)}), 500
+    from routes.commerce_routes import legacy_start
+    return legacy_start('bigbasket', request.get_json(silent=True) or {})
 
 
 @bigbasket_api_bp.route('/scrape_bigbasket/csv/<int:task_id>', methods=['GET'])

@@ -1,0 +1,501 @@
+{
+  "provenance": "Schema definitions extracted from BG-1.11 snapshot at f28ba2a^ for disposable PostgreSQL and mapping tests.",
+  "relations": [
+    {
+      "schema_name": "public",
+      "table_name": "category_mapping_history"
+    },
+    {
+      "schema_name": "public",
+      "table_name": "category_mapping_synonyms"
+    },
+    {
+      "schema_name": "public",
+      "table_name": "master_categories"
+    },
+    {
+      "schema_name": "public",
+      "table_name": "platform_category_mapping"
+    },
+    {
+      "schema_name": "public",
+      "table_name": "product_category_master"
+    },
+    {
+      "schema_name": "public",
+      "table_name": "users"
+    },
+    {
+      "schema_name": "silver_clean",
+      "table_name": "business_product_category_mappings"
+    }
+  ],
+  "columns": [
+    {
+      "schema_name": "public",
+      "table_name": "category_mapping_history",
+      "column_name": "id",
+      "data_type": "integer",
+      "is_nullable": false,
+      "default_value": "nextval('category_mapping_history_id_seq'::regclass)"
+    },
+    {
+      "schema_name": "public",
+      "table_name": "category_mapping_history",
+      "column_name": "mapping_id",
+      "data_type": "integer",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "category_mapping_history",
+      "column_name": "master_category_id",
+      "data_type": "integer",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "category_mapping_history",
+      "column_name": "action",
+      "data_type": "character varying(50)",
+      "is_nullable": false,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "category_mapping_history",
+      "column_name": "old_value",
+      "data_type": "character varying(500)",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "category_mapping_history",
+      "column_name": "new_value",
+      "data_type": "character varying(500)",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "category_mapping_history",
+      "column_name": "changed_by",
+      "data_type": "character varying(100)",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "category_mapping_history",
+      "column_name": "notes",
+      "data_type": "text",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "category_mapping_history",
+      "column_name": "created_at",
+      "data_type": "timestamp without time zone",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "category_mapping_synonyms",
+      "column_name": "id",
+      "data_type": "integer",
+      "is_nullable": false,
+      "default_value": "nextval('category_mapping_synonyms_id_seq'::regclass)"
+    },
+    {
+      "schema_name": "public",
+      "table_name": "category_mapping_synonyms",
+      "column_name": "raw_value",
+      "data_type": "character varying(255)",
+      "is_nullable": false,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "category_mapping_synonyms",
+      "column_name": "canonical_value",
+      "data_type": "character varying(255)",
+      "is_nullable": false,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "category_mapping_synonyms",
+      "column_name": "created_at",
+      "data_type": "timestamp without time zone",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "master_categories",
+      "column_name": "id",
+      "data_type": "integer",
+      "is_nullable": false,
+      "default_value": "nextval('master_categories_id_seq'::regclass)"
+    },
+    {
+      "schema_name": "public",
+      "table_name": "master_categories",
+      "column_name": "name",
+      "data_type": "character varying(255)",
+      "is_nullable": false,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "master_categories",
+      "column_name": "parent_id",
+      "data_type": "integer",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "master_categories",
+      "column_name": "level",
+      "data_type": "integer",
+      "is_nullable": false,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "master_categories",
+      "column_name": "path",
+      "data_type": "character varying(512)",
+      "is_nullable": false,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "master_categories",
+      "column_name": "is_active",
+      "data_type": "boolean",
+      "is_nullable": false,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "master_categories",
+      "column_name": "created_at",
+      "data_type": "timestamp without time zone",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "master_categories",
+      "column_name": "updated_at",
+      "data_type": "timestamp without time zone",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "platform_category_mapping",
+      "column_name": "id",
+      "data_type": "integer",
+      "is_nullable": false,
+      "default_value": "nextval('platform_category_mapping_id_seq'::regclass)"
+    },
+    {
+      "schema_name": "public",
+      "table_name": "platform_category_mapping",
+      "column_name": "platform_name",
+      "data_type": "character varying(100)",
+      "is_nullable": false,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "platform_category_mapping",
+      "column_name": "platform_category_raw",
+      "data_type": "character varying(255)",
+      "is_nullable": false,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "platform_category_mapping",
+      "column_name": "platform_subcategory_raw",
+      "data_type": "character varying(255)",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "platform_category_mapping",
+      "column_name": "master_category_id",
+      "data_type": "integer",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "platform_category_mapping",
+      "column_name": "mapping_status",
+      "data_type": "character varying(30)",
+      "is_nullable": false,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "platform_category_mapping",
+      "column_name": "confidence_score",
+      "data_type": "real",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "platform_category_mapping",
+      "column_name": "is_active",
+      "data_type": "boolean",
+      "is_nullable": false,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "platform_category_mapping",
+      "column_name": "created_at",
+      "data_type": "timestamp without time zone",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "platform_category_mapping",
+      "column_name": "updated_at",
+      "data_type": "timestamp without time zone",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "product_category_master",
+      "column_name": "id",
+      "data_type": "integer",
+      "is_nullable": false,
+      "default_value": "nextval('product_category_master_id_seq'::regclass)"
+    },
+    {
+      "schema_name": "public",
+      "table_name": "product_category_master",
+      "column_name": "marketplace_name",
+      "data_type": "character varying(100)",
+      "is_nullable": false,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "product_category_master",
+      "column_name": "category_name",
+      "data_type": "character varying(255)",
+      "is_nullable": false,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "product_category_master",
+      "column_name": "subcategory_name",
+      "data_type": "character varying(255)",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "product_category_master",
+      "column_name": "child_category_name",
+      "data_type": "character varying(255)",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "product_category_master",
+      "column_name": "parent_id",
+      "data_type": "integer",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "product_category_master",
+      "column_name": "category_level",
+      "data_type": "integer",
+      "is_nullable": false,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "product_category_master",
+      "column_name": "category_path",
+      "data_type": "text",
+      "is_nullable": false,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "product_category_master",
+      "column_name": "category_key",
+      "data_type": "character varying(255)",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "users",
+      "column_name": "id",
+      "data_type": "integer",
+      "is_nullable": false,
+      "default_value": "nextval('users_id_seq'::regclass)"
+    },
+    {
+      "schema_name": "public",
+      "table_name": "users",
+      "column_name": "email",
+      "data_type": "character varying(120)",
+      "is_nullable": false,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "users",
+      "column_name": "password",
+      "data_type": "character varying(255)",
+      "is_nullable": false,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "users",
+      "column_name": "reset_otp",
+      "data_type": "character varying(10)",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "public",
+      "table_name": "users",
+      "column_name": "reset_otp_expiry",
+      "data_type": "timestamp without time zone",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "silver_clean",
+      "table_name": "business_product_category_mappings",
+      "column_name": "mapping_id",
+      "data_type": "bigint",
+      "is_nullable": false,
+      "default_value": "nextval('silver_clean.business_product_category_mappings_mapping_id_seq'::regclass)"
+    },
+    {
+      "schema_name": "silver_clean",
+      "table_name": "business_product_category_mappings",
+      "column_name": "raw_category_string",
+      "data_type": "character varying(255)",
+      "is_nullable": false,
+      "default_value": null
+    },
+    {
+      "schema_name": "silver_clean",
+      "table_name": "business_product_category_mappings",
+      "column_name": "master_category_id",
+      "data_type": "bigint",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "silver_clean",
+      "table_name": "business_product_category_mappings",
+      "column_name": "target_product_category",
+      "data_type": "character varying(128)",
+      "is_nullable": true,
+      "default_value": null
+    },
+    {
+      "schema_name": "silver_clean",
+      "table_name": "business_product_category_mappings",
+      "column_name": "confidence_score",
+      "data_type": "numeric(4,3)",
+      "is_nullable": true,
+      "default_value": "1.000"
+    },
+    {
+      "schema_name": "silver_clean",
+      "table_name": "business_product_category_mappings",
+      "column_name": "is_verified",
+      "data_type": "boolean",
+      "is_nullable": true,
+      "default_value": "false"
+    },
+    {
+      "schema_name": "silver_clean",
+      "table_name": "business_product_category_mappings",
+      "column_name": "created_at",
+      "data_type": "timestamp with time zone",
+      "is_nullable": true,
+      "default_value": "now()"
+    }
+  ],
+  "constraints": [
+    {
+      "schema_name": "public",
+      "table_name": "category_mapping_history",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (id)"
+    },
+    {
+      "schema_name": "public",
+      "table_name": "category_mapping_synonyms",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (id)"
+    },
+    {
+      "schema_name": "public",
+      "table_name": "master_categories",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (id)"
+    },
+    {
+      "schema_name": "public",
+      "table_name": "platform_category_mapping",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (id)"
+    },
+    {
+      "schema_name": "public",
+      "table_name": "product_category_master",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (id)"
+    },
+    {
+      "schema_name": "public",
+      "table_name": "users",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (id)"
+    },
+    {
+      "schema_name": "silver_clean",
+      "table_name": "business_product_category_mappings",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (mapping_id)"
+    },
+    {
+      "schema_name": "silver_clean",
+      "table_name": "business_product_category_mappings",
+      "constraint_type": "u",
+      "definition": "UNIQUE (raw_category_string)"
+    }
+  ]
+}

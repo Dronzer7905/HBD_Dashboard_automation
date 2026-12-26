@@ -30,9 +30,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 # Fix Windows console encoding issues
-if sys.platform == "win32":
-    import io
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
+if sys.platform == "win32" and hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8')
 
 # Ensure all prints are flushed immediately
 import builtins
@@ -43,7 +42,7 @@ def print(*args, **kwargs):
 
 # Ensure the scraper can import its local db module when run as a sub-module
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import db
+db = None  # Loaded only by the legacy standalone runner, not by managed extraction.
 
 # ---------------------------------------------------------------------------
 # API Configuration
@@ -410,6 +409,11 @@ def worker_task(args):
 
 
 def main():
+    global db
+    if __package__:
+        from . import db
+    else:
+        import db
     global completed_categories, success_categories, total_new, total_updated, task_id
 
     import argparse

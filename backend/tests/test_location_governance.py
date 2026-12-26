@@ -67,6 +67,26 @@ class TestLocationGovernance(unittest.TestCase):
         self.assertEqual(slug5, "sangam-auto-centre-kanpur-2")
         self.assertIsNone(RANDOM_HEX_SLUG_RE.search(slug5))
 
+        # Placeholder N/A area never emits '-na' in URL slug
+        slug_na = build_clean_listing_slug("Apex Bakery", "N/A", "Mumbai", "Maharashtra", used)
+        self.assertEqual(slug_na, "apex-bakery")
+        self.assertFalse(slug_na.endswith("-na"))
+
+    def test_product_slug_never_appends_random_hex_or_na(self):
+        from sync_approved_batch import make_product_slug
+        used = {"haldi-powder"}
+        s1 = make_product_slug("Haldi Powder", used, brand="DMart", cat_name="Spices")
+        self.assertEqual(s1, "haldi-powder-dmart")
+        self.assertIsNone(RANDOM_HEX_SLUG_RE.search(s1))
+
+        s2 = make_product_slug("Haldi Powder", used, brand="DMart", cat_name="Spices")
+        self.assertEqual(s2, "haldi-powder-spices")
+        self.assertIsNone(RANDOM_HEX_SLUG_RE.search(s2))
+
+        s3 = make_product_slug("Haldi Powder", used, brand="NA", cat_name="n/a")
+        self.assertIsNone(RANDOM_HEX_SLUG_RE.search(s3))
+        self.assertFalse(s3.endswith("-na"))
+
 
 class TestLocationAuditRoutes(unittest.TestCase):
     def setUp(self):

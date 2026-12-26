@@ -1,7 +1,6 @@
 from flask import Blueprint, jsonify, request
 from extensions import db
 from model.scraper_task import ScraperTask
-from . import runner
 from . import state
 from datetime import datetime, timedelta
 import time
@@ -10,62 +9,18 @@ zepto_scraper_bp = Blueprint("zepto_scraper_bp", __name__)
 
 @zepto_scraper_bp.route("/scraper/zepto/start", methods=["POST"])
 def start_zepto():
-    data = request.json or {}
-    category = data.get("category", "").strip()
-    pincodes = data.get("pincodes", "").strip()
-    resume = bool(data.get("resume", False))
-    
-    if not pincodes:
-        try:
-            from .zepto_scraper import load_default_pincodes
-            pincodes = load_default_pincodes()
-        except Exception:
-            pincodes = "400053,560034,110016,122002,500081"
-            
-    # Create the ScraperTask record
-    try:
-        new_task = ScraperTask(
-            platform="Zepto",
-            search_query=f"{category or 'all'} (resume)" if resume else (category or "all"),
-            location=pincodes,
-            status="starting",
-            progress=0,
-            total_found=0,
-        )
-        db.session.add(new_task)
-        db.session.commit()
-        task_id = new_task.id
-    except Exception as e:
-        db.session.rollback()
-        return jsonify({"status": "error", "message": f"Failed to create database task record: {e}"}), 500
-        
-    success, message = runner.start_scraper(category, pincodes, task_id, resume=resume)
-    if success:
-        return jsonify({"status": "success", "message": message, "task_id": task_id}), 200
-    else:
-        # Delete task if starting failed
-        try:
-            db.session.delete(new_task)
-            db.session.commit()
-        except Exception:
-            pass
-        return jsonify({"status": "error", "message": message}), 400
+    from routes.commerce_routes import legacy_start
+    return legacy_start('zepto', request.get_json(silent=True) or {})
 
 @zepto_scraper_bp.route("/scraper/zepto/stop", methods=["POST"])
 def stop_zepto():
-    success, message = runner.stop_scraper()
-    if success:
-        return jsonify({"status": "success", "message": message}), 200
-    else:
-        return jsonify({"status": "error", "message": message}), 400
+    from routes.commerce_routes import legacy_stop
+    return legacy_stop('zepto')
 
 @zepto_scraper_bp.route("/scraper/zepto/status", methods=["GET"])
 def get_zepto_status():
-    current_state = state.get_state()
-    return jsonify({
-        "status": "success",
-        "data": current_state
-    }), 200
+    from routes.commerce_routes import legacy_status
+    return legacy_status('zepto', flat=True)
 
 @zepto_scraper_bp.route("/scraper/zepto/logs", methods=["GET"])
 def get_zepto_logs():

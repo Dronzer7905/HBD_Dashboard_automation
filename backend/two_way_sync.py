@@ -6,13 +6,10 @@ import hashlib
 import json
 import datetime
 
-DEFAULT_CHA_URL = "postgresql://postgres:Vhk6mbGZnXA7sczJOlFINsUqU6ura5gV50U1kjgtS5VoeSOxw2iRhmXQM23IHVD4@127.0.0.1:15433/cityhangaround?sslmode=disable"
-DEFAULT_DASH_URL = "postgresql://team_dev:HBDTeamPass2026%40@127.0.0.1:15432/testpostgrey?sslmode=disable"
+from services.db_dsn import connect_cha, connect_dash, get_cha_url, get_dash_url
 
-CHA_URL = os.getenv("CHA_URL") or DEFAULT_CHA_URL
-DASH_URL = os.getenv("DASH_URL") or os.getenv("SQLALCHEMY_DATABASE_URI") or DEFAULT_DASH_URL
-if DASH_URL.startswith("postgresql+psycopg2://"):
-    DASH_URL = DASH_URL.replace("postgresql+psycopg2://", "postgresql://", 1)
+CHA_URL = get_cha_url()
+DASH_URL = get_dash_url()
 
 _PLACEHOLDER_VALUES = {'', 'na', 'n/a', 'null', 'none', 'nan', 'nat', '-', '--', 'nil'}
 
@@ -50,7 +47,7 @@ def compute_listing_checksum(record):
     return hashlib.md5(raw_str.encode("utf-8")).hexdigest()
 
 def setup_two_way_sync_tables():
-    dash_conn = psycopg2.connect(DASH_URL)
+    dash_conn = connect_dash()
     dash_conn.autocommit = True
     dash_cur = dash_conn.cursor()
 
@@ -131,7 +128,7 @@ def pull_two_way_reverse_sync():
     setup_two_way_sync_tables()
     print("[REVERSE SYNC & DETAIL PROTECTION] Scanning CityHangaround for claims and detail changes...")
     
-    dash_conn = psycopg2.connect(DASH_URL)
+    dash_conn = connect_dash()
     dash_cur = dash_conn.cursor(cursor_factory=RealDictCursor)
 
     dash_cur.execute("""
@@ -149,7 +146,7 @@ def pull_two_way_reverse_sync():
         dash_conn.close()
         return []
 
-    cha_conn = psycopg2.connect(CHA_URL)
+    cha_conn = connect_cha()
     cha_cur = cha_conn.cursor(cursor_factory=RealDictCursor)
 
     cha_ids = [t["cha_page_id"] for t in tracked]
@@ -364,11 +361,11 @@ def push_forward_sync_batch(limit=100, user_id=1, item_status=2):
     and per-row atomic error isolation.
     """
     setup_two_way_sync_tables()
-    dash_conn = psycopg2.connect(DASH_URL)
+    dash_conn = connect_dash()
     dash_conn.autocommit = True
     dash_cur = dash_conn.cursor(cursor_factory=RealDictCursor)
 
-    cha_conn = psycopg2.connect(CHA_URL)
+    cha_conn = connect_cha()
     cha_conn.autocommit = False
     cha_cur = cha_conn.cursor(cursor_factory=RealDictCursor)
 
@@ -455,15 +452,17 @@ def push_forward_sync_batch(limit=100, user_id=1, item_status=2):
 
     insert_synced_sql = '''
         INSERT INTO gold_mart.synced_pages (
-            source_id, cha_page_id, title, item_slug, category_id, city_id,
+            source_id, cha_page_id, title, item_slug, category_id, city_id, area_id,
             user_id, claim_status, ownership_status, detail_checksum,
             protection_status, sync_direction, last_pushed_at, last_cha_updated_at
         ) VALUES (
-            %s, %s, %s, %s, %s, %s,
+            %s, %s, %s, %s, %s, %s, %s,
             %s, false, 'unclaimed', %s,
             'PROTECTED_AUTO_SYNC', 'FORWARD_PUSHED', NOW(), NOW()
         ) ON CONFLICT (source_id) DO UPDATE SET
             cha_page_id = EXCLUDED.cha_page_id,
+            area_id = COALESCE(EXCLUDED.area_id, gold_mart.synced_pages.area_id),
+            item_slug = EXCLUDED.item_slug,
             detail_checksum = EXCLUDED.detail_checksum,
             last_pushed_at = NOW();
     '''
@@ -544,7 +543,7 @@ def push_forward_sync_batch(limit=100, user_id=1, item_status=2):
             cha_conn.commit()
 
             dash_cur.execute(insert_synced_sql, (
-                sid, cha_page_id, title, slug, r['cha_category_id'], r['city_id'], user_id, chk
+                sid, cha_page_id, title, slug, r['cha_category_id'], r['city_id'], r.get('area_id'), user_id, chk
             ))
             dash_cur.execute('''
                 INSERT INTO ref_cha.existing_pages (id, db_primary_id, title, item_slug, city_id)
@@ -575,7 +574,7 @@ def push_forward_sync_batch(limit=100, user_id=1, item_status=2):
     return {"batch_id": batch_id, "synced": synced_count, "failed": failed_count}
 
 def verify_protection_status():
-    dash_conn = psycopg2.connect(DASH_URL)
+    dash_conn = connect_dash()
     dash_cur = dash_conn.cursor(cursor_factory=RealDictCursor)
     dash_cur.execute("""
         SELECT 

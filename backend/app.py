@@ -138,6 +138,7 @@ from routes.data_enrichment_routes import data_enrichment_bp
 from routes.hbd_reports_routes import hbd_reports_bp
 from routes.hbd_cha_alignment_routes import hbd_cha_alignment_bp
 from routes.ingestion_routes import ingestion_bp
+from routes.commerce_routes import commerce_bp
 from routes.sync_control_routes import sync_control_bp
 from routes.readiness_matrix_routes import readiness_matrix_bp
 from routes.location_audit_routes import location_audit_bp
@@ -146,6 +147,16 @@ from routes.location_audit_routes import location_audit_bp
 load_dotenv(override=True)
 app = Flask(__name__)
 app.config.from_object(Config)
+
+if "postgres" in str(app.config.get("SQLALCHEMY_DATABASE_URI") or "").lower() and not app.config.get("PIPELINE_STAGE_SOURCES"):
+    app.config["PIPELINE_STAGE_SOURCES"] = {
+        "raw_ingest": {"schema": "public", "table": "raw_clean_google_map_data"},
+        "tier1_clean": {"schema": "public", "table": "tier1_master_clean"},
+        "geo_mapped": {"schema": "gold_mart", "table": "listing_master", "column": "location_status", "equals": "LOC_VERIFIED_COMPLETE"},
+        "catalog_mapped": {"schema": "gold_mart", "table": "listing_master", "column": "cha_category_id", "not_null": True},
+        "live_ready": {"schema": "gold_mart", "table": "listing_master", "column": "readiness_status", "equals": "SYNC_READY_FULL"},
+    }
+    app.config.setdefault("PIPELINE_QUERY_TIMEOUT_MS", 8000)
 
 # Init extensions
 db.init_app(app)
@@ -379,7 +390,14 @@ def protect_all_routes():
         or normalized_path.startswith('/api/mapping')
         or normalized_path.startswith('/api/cleaning')
         or normalized_path.startswith('/api/tiers')
-        or normalized_path.startswith('/api/sync-control')
+        or (
+            normalized_path.startswith('/api/sync-control')
+            and (
+                request.method == 'GET'
+                or app.config.get('TESTING')
+                or os.getenv('SYNC_ALLOW_LOCAL_BYPASS', 'false').lower() == 'true'
+            )
+        )
         or normalized_path.startswith('/api/readiness-matrix')
         or normalized_path.startswith('/api/location-audit')
         or normalized_path.startswith('/api/location-master')
@@ -439,6 +457,7 @@ app.register_blueprint(
 )
 app.register_blueprint(hbd_reports_bp, url_prefix="/api/hbd-reports")
 app.register_blueprint(ingestion_bp, url_prefix="/api")
+app.register_blueprint(commerce_bp, url_prefix="/api")
 app.register_blueprint(sync_control_bp, url_prefix="/api/sync-control")
 app.register_blueprint(readiness_matrix_bp, url_prefix="/api/readiness-matrix")
 app.register_blueprint(location_audit_bp, url_prefix="/api/location-audit")

@@ -359,6 +359,7 @@ async def main(args_list=None):
     parser.add_argument("--pincodes", "-p", type=str, default=default_pincodes,
                         help="Comma-separated list of pincodes to scrape")
     parser.add_argument("--resume", action="store_true", help="Resume from last run state")
+    parser.add_argument("--max_categories", type=int, default=None, help="Maximum category pages per pincode")
     args = parser.parse_args(args_list)
     
     pincodes = [p.strip() for p in args.pincodes.split(",") if p.strip()]
@@ -378,7 +379,7 @@ async def main(args_list=None):
 
     # State file setup
     backend_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-    state_file = os.path.join(backend_dir, "output", "zepto_scrape_state.json")
+    state_file = os.getenv('HBD_COMMERCE_CHECKPOINT_FILE') or os.path.join(backend_dir, "output", "zepto_scrape_state.json")
     
     completed_pincodes = set()
     completed_urls = set()
@@ -539,6 +540,8 @@ async def main(args_list=None):
                 break
                 
             # Scrape each subcategory using this context
+            if args.max_categories:
+                pincode_urls = pincode_urls[:args.max_categories]
             for url in pincode_urls:
                 if url in completed_urls:
                     print(f"[+] Category URL {url} already completed. Skipping.")

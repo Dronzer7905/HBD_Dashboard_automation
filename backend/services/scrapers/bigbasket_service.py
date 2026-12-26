@@ -302,7 +302,9 @@ def scrape_bigbasket_category(
     category: str,
     subcategories: str = '',
     pages: int = 10,
-    task_id: int = None
+    task_id: int = None,
+    sink=None,
+    progress_callback=None,
 ):
     """
     Full BigBasket category scraper — uses the complete BB_Scraper algorithm.
@@ -331,6 +333,7 @@ def scrape_bigbasket_category(
         output_path = os.path.join(OUTPUT_DIR, output_name)
 
         all_results = []
+        parsed_total = 0
 
         try:
             print(f"[TASK] BigBasket task {task_id or 'local'} starting.")
@@ -460,8 +463,14 @@ def scrape_bigbasket_category(
 
                     data = parse_raw_html(page.content(), category, subcat_name)
                     if data:
-                        all_results.extend(data)
-                        print(f"        [+] Scraped {len(data)} items for '{subcat_name}'. Total so far: {len(all_results)}")
+                        if sink is not None:
+                            sink(_process_and_deduplicate(data))
+                            parsed_total += len(data)
+                        else:
+                            all_results.extend(data)
+                        if progress_callback is not None:
+                            progress_callback(phase=f"Category {idx}/{total_pages}: {subcat_name}")
+                        print(f"        [+] Scraped {len(data)} items for '{subcat_name}'. Total so far: {parsed_total if sink is not None else len(all_results)}")
                     else:
                         print(f"        [!] No items parsed on '{subcat_name}'.")
 
@@ -475,6 +484,8 @@ def scrape_bigbasket_category(
                 browser.close()
 
             # ── Phase 4: Deduplicate and save CSV ───────────────────────────
+            if sink is not None:
+                return {'scraped': parsed_total}
             deduped = _process_and_deduplicate(all_results)
             print(f"[+] Deduplication: {len(all_results)} raw -> {len(deduped)} unique by sku_id")
 

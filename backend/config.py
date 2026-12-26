@@ -114,5 +114,19 @@ class Config:
     PIPELINE_STAGE_SOURCES = os.getenv('PIPELINE_STAGE_SOURCES')
     PIPELINE_QUERY_TIMEOUT_MS = int(os.getenv('PIPELINE_QUERY_TIMEOUT_MS', '2000'))
 
+    # Shared commerce controls. No live schedule is enabled by default.
+    HBD_COMMERCE_ENABLED = os.getenv('HBD_COMMERCE_ENABLED', 'false')
+    CELERY_BROKER_URL = os.getenv('CELERY_BROKER_URL')
+    HBD_COMMERCE_DATABASE = os.getenv('HBD_COMMERCE_DATABASE', 'testpostgrey')
+    HBD_COMMERCE_SOURCE_TABLES = os.getenv('HBD_COMMERCE_SOURCE_TABLES', '{}')
+    HBD_COMMERCE_TASK_SCHEMA = os.getenv('HBD_COMMERCE_TASK_SCHEMA', 'public')
+    HBD_COMMERCE_MAX_PARALLEL = int(os.getenv('HBD_COMMERCE_MAX_PARALLEL', '1'))
+    HBD_COMMERCE_RUNTIME_SECONDS = int(os.getenv('HBD_COMMERCE_RUNTIME_SECONDS', '7200'))
+    HBD_COMMERCE_IDLE_SECONDS = int(os.getenv('HBD_COMMERCE_IDLE_SECONDS', '900'))
+    HBD_COMMERCE_QUEUE_SECONDS = int(os.getenv('HBD_COMMERCE_QUEUE_SECONDS', '64800'))
+    HBD_COMMERCE_STOP_GRACE_SECONDS = int(os.getenv('HBD_COMMERCE_STOP_GRACE_SECONDS', '30'))
+    HBD_COMMERCE_STATE_DIR = os.getenv('HBD_COMMERCE_STATE_DIR')
+    HBD_COMMERCE_LOG_DIR = os.getenv('HBD_COMMERCE_LOG_DIR')
+
 # Instantiate config for import convenience
 config = Config()

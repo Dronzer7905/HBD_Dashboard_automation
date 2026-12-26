@@ -294,13 +294,16 @@ def strip_state_suffix(city_name: str, state_name: Optional[str] = None) -> str:
 
 
 def slugify_segment(text: Any, max_len: int = 120) -> str:
-    """Convert any text to a clean lowercase hyphenated URL slug segment."""
-    if text is None:
+    """Convert any text to a clean lowercase hyphenated URL slug segment, rejecting placeholders."""
+    tok = clean_location_token(text, max_len=max_len * 2)
+    if not tok:
         return ""
-    val = unicodedata.normalize("NFKC", str(text)).replace("&", " and ")
-    val = re.sub(r"[\r\n\t]+", " ", val)
+    val = tok.replace("&", " and ")
     val = re.sub(r"[^a-zA-Z0-9\s-]", "", val).strip().lower()
-    return re.sub(r"[-\s]+", "-", val).strip("-")[:max_len]
+    slug = re.sub(r"[-\s]+", "-", val).strip("-")[:max_len]
+    if slug in {"na", "nan", "null", "none", "undefined", "unknown", "nil", "n-a"}:
+        return ""
+    return slug
 
 
 def build_clean_listing_slug(

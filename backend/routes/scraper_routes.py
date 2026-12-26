@@ -28,6 +28,9 @@ def get_tasks():
 def stop_task():
     data = request.json
     task_id = data.get('task_id')
+    if isinstance(task_id, str) and len(task_id) == 32 and all(c in '0123456789abcdef' for c in task_id):
+        from routes.commerce_routes import stop_run_identifier
+        return stop_run_identifier(task_id)
     task = ScraperTask.query.get(task_id)
     if task:
         task.should_stop = True

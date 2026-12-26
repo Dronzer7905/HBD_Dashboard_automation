@@ -1,6 +1,7 @@
 """BG-1.8..1.10 / BG-1.13 authenticated ingestion and monitoring APIs."""
 import json
 import uuid
+import redis
 from functools import wraps
 
 from flask import Blueprint, current_app, jsonify, request
@@ -33,6 +34,8 @@ def api_errors(function):
             current_app.logger.error('Ingestion database operation failed; confidential parameters withheld')
             return jsonify(status='error', code='schema_or_database_unavailable',
                            message='Ingestion database is unavailable or its schema requires verification'), 503
+        except redis.RedisError:
+            return jsonify(status='error', code='broker_unavailable', message='Background controls are temporarily unavailable'), 503
         except Exception:
             current_app.logger.error('Ingestion operation failed; confidential details withheld')
             return jsonify(status='error', code='ingestion_failure', message='Ingestion operation failed'), 500

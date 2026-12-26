@@ -25,6 +25,7 @@ sys.path.insert(0, str(BACKEND / 'scripts'))
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--postgres-bin', type=Path, required=True)
+    parser.add_argument('--test-pattern', choices=['test_ingestion*.py', 'test_commerce*.py'], default='test_ingestion*.py')
     args = parser.parse_args()
     suffix = '.exe' if os.name == 'nt' else ''
     binaries = {name: args.postgres_bin / (name + suffix) for name in ['initdb','pg_ctl']}
@@ -99,8 +100,10 @@ def main():
         profile_path=directory/'profile.json'
         profile_path.write_text(json.dumps(profile),encoding='utf-8')
         env['INGESTION_TEST_PG_PROFILE']=str(profile_path)
+        if args.test_pattern == 'test_commerce*.py':
+            env['COMMERCE_TEST_PG_PROFILE'] = str(profile_path)
         print(f'Running synthetic PostgreSQL tests in owned local database {database} on loopback port {port}',flush=True)
-        result=run([sys.executable,'-m','unittest','discover','-s',BACKEND/'tests','-p','test_ingestion*.py','-v'],
+        result=run([sys.executable,'-m','unittest','discover','-s',BACKEND/'tests','-p',args.test_pattern,'-v'],
                    cwd=ROOT,capture_output=True,text=True,timeout=180)
         if result.stdout: print(result.stdout,flush=True)
         if result.stderr: print(result.stderr,file=sys.stderr,flush=True)

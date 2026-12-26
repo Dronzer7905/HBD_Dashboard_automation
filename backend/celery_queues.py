@@ -5,6 +5,7 @@ from kombu import Exchange, Queue
 # Four workload queues plus the historical queue retained for old messages/producers.
 QUEUE_NAMES = ('fast_news', 'quick_commerce', 'heavy_ingestion', 'default', 'celery')
 TASK_ROUTES = {
+    'tasks.commerce.*': {'queue': 'default'},
     'tasks.news.*': {'queue': 'fast_news'},
     'tasks.products_task.*': {'queue': 'quick_commerce'},
     'tasks.gdrive_task.*': {'queue': 'heavy_ingestion'},
@@ -15,6 +16,7 @@ TASK_ROUTES = {
     'tasks.gdrive.refresh_stats': {'queue': 'default'},
     'tasks.gdrive.*': {'queue': 'heavy_ingestion'},
     'tasks.auto_clean_pipeline.*': {'queue': 'default'},
+    'tasks.sync.*': {'queue': 'default'},
 }
 
 

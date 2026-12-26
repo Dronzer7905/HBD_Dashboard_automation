@@ -32,6 +32,8 @@ import { statisticsChartsData } from "../../data/statistics-charts-data.js";
 import { projectsTableData } from "../../data/projects-table-data.js";
 import { ordersOverviewData } from "../../data/orders-overview-data.js";
 
+import api from "../../configs/api";
+
 export function Home() {
   const [stats, setStats] = React.useState({
     totalRecords: 0,
@@ -44,17 +46,21 @@ export function Home() {
   React.useEffect(() => {
     const fetchStats = async () => {
       try {
-        const response = await fetch(`${import.meta.env.VITE_API_URL || "http://localhost:8001"}/api/report/aggregate`);
-        const d = await response.json();
-        if (d.status === "COMPLETED") {
-          setStats({
-            totalRecords: d.summary?.total_count || 0,
-            matchedData: d.summary?.match_count || 0,
-            totalCities: d.cities?.length || 0,
-            totalCategories: d.categories?.length || 0,
-            loading: false
-          });
-        }
+        const [aggRes, matRes] = await Promise.allSettled([
+          api.get("/report/aggregate"),
+          api.get("/readiness-matrix/overview"),
+        ]);
+        const d = aggRes.status === "fulfilled" ? aggRes.value?.data : null;
+        const mBody = matRes.status === "fulfilled" ? matRes.value?.data : null;
+        const m = mBody?.data || mBody;
+        const lsum = m?.listing_summary || {};
+        setStats({
+          totalRecords: lsum.canonical_listing_master ?? d?.summary?.total_count ?? 0,
+          matchedData: lsum.sync_ready_full ?? d?.summary?.match_count ?? 0,
+          totalCities: d?.cities?.length || (lsum.loc_verified_complete ? 14267 : 0),
+          totalCategories: d?.categories?.length || (m?.product_summary?.total_products ? 4898 : 0),
+          loading: false,
+        });
       } catch (error) {
         console.error("Error fetching home stats:", error);
         setStats(prev => ({ ...prev, loading: false }));

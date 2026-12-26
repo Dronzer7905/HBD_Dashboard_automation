@@ -15,6 +15,10 @@ class AmazonProduct(db.Model):
     categoryName = db.Column(db.String(255))
     isBestSeller = db.Column(db.Boolean)
     boughtInLastMonth = db.Column(db.Integer)
+    affiliate_status = db.Column(db.String(20), nullable=False, default='PENDING')
+    affiliate_tag = db.Column(db.String(64))
+    affiliate_url = db.Column(db.Text)
+    affiliate_updated_at = db.Column(db.DateTime(timezone=True))
 
     def to_dict(self):
         return {
@@ -29,5 +33,9 @@ class AmazonProduct(db.Model):
             "listPrice": float(self.listPrice) if self.listPrice is not None else 0.0,
             "categoryName": self.categoryName,
             "isBestSeller": self.isBestSeller,
-            "boughtInLastMonth": self.boughtInLastMonth
+            "boughtInLastMonth": self.boughtInLastMonth,
+            "affiliate_status": self.affiliate_status,
+            "affiliate_tag": self.affiliate_tag,
+            "affiliate_url": self.affiliate_url,
+            "affiliate_updated_at": self.affiliate_updated_at.isoformat() if self.affiliate_updated_at else None
         }

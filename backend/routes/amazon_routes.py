@@ -1,10 +1,7 @@
 import os
 import json
-import sys
-import subprocess
 from flask import Blueprint, request, jsonify
 from sqlalchemy import text
-from extensions import db
 from model.scraper_task import ScraperTask
 from model.product_model.amazon_product import AmazonProduct
 
@@ -30,75 +27,8 @@ def _get_engine():
 # --- ROUTE 1: Start Scraping (Subprocess) ---
 @amazon_api_bp.route('/scrape_amazon', methods=['POST'])
 def start_amazon_scrape():
-    try:
-        data = request.get_json(silent=True) or {}
-        search_term = data.get('search_term')
-        pages = int(data.get('pages', 1))
-        resume = bool(data.get('resume', False))
-        
-        if not search_term:
-            return jsonify({'error': 'search_term is required'}), 400
-
-        # Create ScraperTask record
-        task = ScraperTask(
-            platform="Amazon",
-            search_query=search_term,
-            status="PENDING",
-            progress=0,
-            total_found=0,
-        )
-        db.session.add(task)
-        db.session.commit()
-        task_id = task.id
-
-        # Build subprocess command
-        cmd = [
-            sys.executable,
-            "-m", "services.scrapers.amazon_service",
-            "--search_term", str(search_term),
-            "--pages", str(pages),
-            "--task_id", str(task_id),
-        ]
-        if resume:
-            cmd.append("--resume")
-
-        # Windows-compatible UTF-8 environment
-        env = os.environ.copy()
-        env["PYTHONIOENCODING"] = "utf-8"
-        env["PYTHONUTF8"] = "1"
-
-        # Log file
-        log_dir = os.path.join(BACKEND_DIR, "logs")
-        os.makedirs(log_dir, exist_ok=True)
-        log_file_path = os.path.join(log_dir, f"amazon_task_{task_id}.log")
-        log_file = open(log_file_path, "a", encoding="utf-8")
-
-        # Launch background subprocess (non-blocking)
-        subprocess.Popen(
-            cmd,
-            cwd=BACKEND_DIR,
-            env=env,
-            stdout=log_file,
-            stderr=log_file,
-            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
-        )
-
-        task.status = "RUNNING"
-        db.session.commit()
-
-        return jsonify({
-            "status": "started",
-            "task_id": task_id,
-            "message": f"Amazon scraper running in background for '{search_term}'.",
-            "search_term": search_term,
-            "pages": pages,
-            "resume": resume,
-            "log_file": log_file_path,
-        }), 202
-
-    except Exception as e:
-        import traceback
-        return jsonify({"error": str(e), "trace": traceback.format_exc()[-500:]}), 500
+    from routes.commerce_routes import legacy_start
+    return legacy_start('amazon', request.get_json(silent=True) or {})
 
 # --- ROUTE 2: Fetch Data (Using SQLAlchemy) ---
 @amazon_api_bp.route('/amazon-data', methods=['GET']) 
@@ -126,18 +56,8 @@ def get_amazon_data():
 # --- ROUTE 3: Status ---
 @amazon_api_bp.route("/scrape_amazon/status", methods=["GET"])
 def get_amazon_scrape_status():
-    try:
-        task = (
-            ScraperTask.query
-            .filter_by(platform="Amazon")
-            .order_by(ScraperTask.id.desc())
-            .first()
-        )
-        task_data = task.to_dict() if task else None
-        state_data = _load_state()
-        return jsonify({"task": task_data, "state": state_data}), 200
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    from routes.commerce_routes import legacy_status
+    return legacy_status('amazon')
 
 # --- ROUTE 4: History ---
 @amazon_api_bp.route("/scrape_amazon/history", methods=["GET"])
@@ -158,31 +78,8 @@ def get_amazon_scrape_history():
 # --- ROUTE 5: Stop ---
 @amazon_api_bp.route("/scrape_amazon/stop", methods=["POST"])
 def stop_amazon_scrape():
-    try:
-        data = request.get_json(silent=True) or {}
-        task_id = data.get("task_id")
-
-        if task_id:
-            task = ScraperTask.query.get(task_id)
-        else:
-            task = (
-                ScraperTask.query
-                .filter_by(platform="Amazon")
-                .filter(ScraperTask.status.in_(["PENDING", "RUNNING"]))
-                .order_by(ScraperTask.id.desc())
-                .first()
-            )
-
-        if not task:
-            return jsonify({"error": "No active Amazon task found"}), 404
-
-        task.should_stop = True
-        task.status = "STOPPED"
-        db.session.commit()
-
-        return jsonify({"message": f"Stop signal sent to task #{task.id}", "task_id": task.id}), 200
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    from routes.commerce_routes import legacy_stop
+    return legacy_stop('amazon')
 
 # --- ROUTE 6: Logs ---
 @amazon_api_bp.route("/tasks/<int:task_id>/amazon-logs", methods=["GET"])

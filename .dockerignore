@@ -9,3 +9,6 @@ backend/__pycache__
 *.pyd
 .env*
 !*.env.example
+
+backend/data_cache
+output

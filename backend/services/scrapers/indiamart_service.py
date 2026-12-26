@@ -30,7 +30,6 @@ from extensions import db
 from model.product_model.additional_products import IndiaMart
 from model.scraper_task import ScraperTask
 from sqlalchemy import text
-from services.category_sync_service import auto_sync_platform
 
 logger = logging.getLogger("indiamart_service")
 
@@ -184,7 +183,8 @@ def sync_indiamart_categories(path_parts: List[str], db_session):
         db_session.execute(text(insert_map_sql), {"raw_cat": raw_cat, "raw_subcat": raw_subcat})
         db_session.flush()
 
-async def scrape_indiamart(search_term: str, pages_limit: int = 1, task_id: Optional[int] = None):
+async def scrape_indiamart(search_term: str, pages_limit: int = 1, task_id: Optional[int] = None,
+                          sink=None, progress_callback=None):
     logger.info(f"=== IndiaMART Scraper START | query={search_term} | pages={pages_limit} ===")
     
     # ── Retrieve Task for progress updates ──
@@ -372,7 +372,8 @@ async def scrape_indiamart(search_term: str, pages_limit: int = 1, task_id: Opti
 
         # Sync resolved category nodes
         try:
-            sync_indiamart_categories(breadcrumbs, db.session)
+            if sink is None:
+                sync_indiamart_categories(breadcrumbs, db.session)
             db.session.commit()
             logger.info("Category nodes synced successfully.")
         except Exception as cat_err:
@@ -485,6 +486,19 @@ async def scrape_indiamart(search_term: str, pages_limit: int = 1, task_id: Opti
                     contact_number = contact_button.get("data-vmn") or ""
 
                 # ── Upsert Logic with Duplicate Prevention ──
+                if sink is not None:
+                    result = sink([dict(asin=asin, category_name=root_cat, sub_category_name=leaf_cat,
+                        product_name=prod_name, description=description, Price=full_price_str,
+                        stars=stars, reviews=reviews, manufacturer=manufacturer,
+                        contact_number=contact_number, location=location, badges=badges,
+                        productUrl=prod_url, imgUrl=img_url, price_numeric=price_numeric,
+                        added_time=datetime.datetime.utcnow())])
+                    inserted += result['inserted']
+                    updated += result['updated']
+                    failed += result['rejected']
+                    if progress_callback is not None:
+                        progress_callback(phase=f"Saved {inserted + updated} supplier products")
+                    continue
                 existing = IndiaMart.query.filter_by(asin=asin).first()
                 if existing:
                     # Existing product: update details instead of duplicate insert
@@ -554,7 +568,9 @@ async def scrape_indiamart(search_term: str, pages_limit: int = 1, task_id: Opti
         # ── Step 5: Automatically Sync Platforms & Mappings ──
         await update_task_progress(95, "Triggering central Category mapping synchronizer...")
         try:
-            auto_sync_platform("IndiaMart")
+            if sink is None:
+                from services.category_sync_service import auto_sync_platform
+                auto_sync_platform("IndiaMart")
             logger.info("Category Auto-Sync Triggered successfully.")
         except Exception as sync_err:
             logger.error(f"Category sync failed: {sync_err}")
@@ -573,6 +589,7 @@ async def scrape_indiamart(search_term: str, pages_limit: int = 1, task_id: Opti
                 logger.error(f"Failed to set task as COMPLETED: {t_err}")
 
         logger.info("=== IndiaMART Scraper Automation COMPLETE ===")
+        return {'inserted': inserted, 'updated': updated, 'failed': failed}
 
 def main():
     parser = argparse.ArgumentParser(description="IndiaMART Scraper Process Runner")

@@ -4,7 +4,9 @@ services:
     restart: always
     ports:
       - "6379:6379"
-    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru --save "" --appendonly no --tcp-keepalive 60 --timeout 0
+    command: redis-server --maxmemory 256mb --maxmemory-policy noeviction --save "" --appendonly yes --appendfsync everysec --tcp-keepalive 60 --timeout 0
+    volumes:
+      - redis_state:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -25,8 +27,10 @@ services:
       - CELERY_RESULT_BACKEND=redis://redis:6379/0
       - REDIS_URL=redis://redis:6379/2
       - INGESTION_UPLOAD_DIR=/app/tmp/uploads/staging
+      - HBD_COMMERCE_STATE_DIR=/app/tmp/commerce
     volumes:
       - uploads:/app/tmp/uploads
+      - commerce_state:/app/tmp/commerce
     depends_on:
       - redis
 
@@ -43,8 +47,10 @@ services:
       - CELERY_RESULT_BACKEND=redis://redis:6379/0
       - REDIS_URL=redis://redis:6379/2
       - INGESTION_UPLOAD_DIR=/app/tmp/uploads/staging
+      - HBD_COMMERCE_STATE_DIR=/app/tmp/commerce
     volumes:
       - uploads:/app/tmp/uploads
+      - commerce_state:/app/tmp/commerce
     depends_on:
       - redis
 
@@ -67,5 +73,7 @@ services:
       - beat_state:/app/tmp/beat
 
 volumes:
+  redis_state:
+  commerce_state:
   beat_state:
   uploads:

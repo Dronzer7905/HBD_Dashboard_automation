@@ -21,9 +21,16 @@ GITHUB_TO_DISCORD: dict[str, str] = {
     "zubaidhoque-a11y": "1578427138632196109",
     "chirags-1206": "1560214019586138146",
     "dronzer7905": "1091065212125319269",
+    "g4-uri": "1582967425660620830",
     "honeybee-digital": "1091065212125319269",
     "roopbanerjee": "324864783994060800",
 }
+
+DEFAULT_REPOS = [
+    "honeybee-digital/HBD_Dashboard_automation",
+    "honeybee-digital/whatsapp-bot",
+    "honeybee-digital/HR-Recruitment-Automation",
+]
 
 MODE_CONFIG = {
     "morning": {
@@ -104,11 +111,25 @@ def fetch_open_issues(repo: str, token: str | None) -> list[dict]:
     req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=20) as resp:
         items = json.loads(resp.read().decode("utf-8"))
-    return [
-        item
-        for item in items
-        if "pull_request" not in item and not is_queued_issue(item)
-    ]
+    short_repo = repo.split("/")[-1]
+    result = []
+    for item in items:
+        if "pull_request" in item or is_queued_issue(item):
+            continue
+        item["_repo_short"] = short_repo
+        result.append(item)
+    return result
+
+
+def fetch_all_repos_issues(repos: list[str], token: str | None) -> list[dict]:
+    """Fetch open active issues across all configured repositories."""
+    all_issues: list[dict] = []
+    for repo in repos:
+        try:
+            all_issues.extend(fetch_open_issues(repo, token))
+        except urllib.error.HTTPError as exc:
+            print(f"Warning: failed to fetch issues for {repo} ({exc.code})", file=sys.stderr)
+    return all_issues
 
 
 def group_issues_by_assignee(issues: list[dict]) -> tuple[dict[str, list[dict]], list[dict]]:
@@ -133,7 +154,8 @@ def format_issue_lines(issues: list[dict], max_chars: int = 1000) -> str:
         title = issue["title"].strip()
         if len(title) > 70:
             title = title[:67] + "..."
-        line = f"• [#{issue['number']} {title}]({issue['html_url']})"
+        repo_tag = f"[{issue['_repo_short']}] " if issue.get("_repo_short") and issue["_repo_short"] != "HBD_Dashboard_automation" else ""
+        line = f"• [{repo_tag}#{issue['number']} {title}]({issue['html_url']})"
         if total + len(line) + 1 > max_chars:
             remaining = len(issues) - idx
             lines.append(f"• *...and {remaining} more*")
@@ -235,13 +257,15 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Print payload instead of posting")
     args = parser.parse_args()
 
-    repo = os.environ.get("GITHUB_REPOSITORY", "honeybee-digital/HBD_Dashboard_automation")
+    repos_env = os.environ.get("STANDUP_REPOS", "").strip()
+    repos = [r.strip() for r in repos_env.split(",") if r.strip()] if repos_env else DEFAULT_REPOS
+    repo = repos[0]
     token = os.environ.get("GITHUB_TOKEN")
     mode_override = os.environ.get("STANDUP_MODE", "auto")
     ist_now = datetime.now(IST)
     mode = resolve_mode(ist_now, mode_override)
 
-    issues = fetch_open_issues(repo, token)
+    issues = fetch_all_repos_issues(repos, token)
     payload = build_payload(repo, mode, ist_now, issues)
 
     if args.dry_run:

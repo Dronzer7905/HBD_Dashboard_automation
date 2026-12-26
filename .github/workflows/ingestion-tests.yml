@@ -26,8 +26,11 @@ jobs:
           python -m pip install Flask Flask-SQLAlchemy Flask-JWT-Extended
           flask-cors flask-mail flask-migrate celery redis psycopg2-binary
           'openpyxl>=3.1.5,<4' 'defusedxml>=0.7.1,<1' PyYAML
+          'fakeredis>=2,<3' requests beautifulsoup4 itemadapter
       - name: Celery routing, launcher contracts and isolated workers
         run: python -m unittest discover -s backend/tests -p 'test_celery*.py' -v
+      - name: Commerce controls, adapters and owned process shutdown
+        run: python -m unittest discover -s backend/tests -p 'test_commerce*.py' -v
       - name: SQLite mapping regressions
         run: python -m unittest discover -s backend/tests -p 'test_mapping*.py' -q
       - name: SQLite ingestion and actual Celery worker
@@ -38,3 +41,5 @@ jobs:
           python backend/tests/run_mapping_postgres.py --postgres-bin "$(pg_config --bindir)"
       - name: Owned PostgreSQL ingestion integration
         run: python backend/tests/run_ingestion_postgres.py --postgres-bin "$(pg_config --bindir)"
+      - name: Owned PostgreSQL commerce source contracts and concurrent writes
+        run: python backend/tests/run_ingestion_postgres.py --postgres-bin "$(pg_config --bindir)" --test-pattern 'test_commerce*.py'

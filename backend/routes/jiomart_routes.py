@@ -1,76 +1,12 @@
 from flask import Blueprint, request, jsonify
 from extensions import db
-from model.scraper_task import ScraperTask
 
 jiomart_api_bp = Blueprint('jiomart_api_bp', __name__)
 
 @jiomart_api_bp.route('/scrape_jiomart', methods=['POST'])
 def scrape_jiomart():
-    try:
-        data = request.get_json() or {}
-        resume = data.get('resume', False)
-        max_categories = data.get('max_categories')
-
-        # Create ScraperTask in MySQL DB to monitor progress
-        search_query = "Resume Last Run" if resume else "Full Scrape"
-        if max_categories:
-            search_query += f" (Limit: {max_categories})"
-
-        new_task = ScraperTask(
-            platform="JioMart",
-            search_query=search_query,
-            location="Mumbai (400001)",
-            status="starting",
-            progress=0,
-            total_found=0
-        )
-        db.session.add(new_task)
-        db.session.commit()
-            
-        import sys
-        import os
-        import subprocess
-        
-        backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-        
-        cmd = [
-            sys.executable,
-            "-u",
-            "-m", "services.scrapers.jiomart_engine.scraper",
-            "--task_id", str(new_task.id)
-        ]
-        if resume:
-            cmd.append("--resume")
-        if max_categories is not None:
-            cmd.extend(["--max_categories", str(max_categories)])
-
-        env = os.environ.copy()
-        env["PYTHONIOENCODING"] = "utf-8"
-        env["PYTHONUTF8"] = "1"
-        env["PYTHONUNBUFFERED"] = "1"
-        
-        log_dir = os.path.join(backend_dir, "logs")
-        os.makedirs(log_dir, exist_ok=True)
-        log_file_path = os.path.join(log_dir, f"jiomart_task_{new_task.id}.log")
-        log_file = open(log_file_path, "a", encoding="utf-8")
-        
-        subprocess.Popen(
-            cmd,
-            cwd=backend_dir,
-            env=env,
-            stdout=log_file,
-            stderr=log_file
-        )
-        
-        return jsonify({
-            "status": "started", 
-            "task_id": new_task.id,
-            "message": f"JioMart scraping job started successfully in background with Task ID {new_task.id}."
-        }), 202
-
-    except Exception as e:
-        db.session.rollback()
-        return jsonify({"error": str(e)}), 500
+    from routes.commerce_routes import legacy_start
+    return legacy_start('jiomart', request.get_json(silent=True) or {})
 
 @jiomart_api_bp.route('/jiomart/recent_products', methods=['GET'])
 def get_jiomart_recent_products():
